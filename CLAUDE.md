@@ -20,4 +20,6 @@ Two Seanime plugins: the tier list (`tiers/`) and later sequels (`sequels/`). He
 - Load in development mode: restart the test server once, then use Reload on the plugin in
   Seanime's Extensions page after each build.
 - Tests: `node --test tiers/test/*.test.ts` (Node 24, no dependencies).
+- Live checks: `node tools/build.mjs --probe` adds a test-only Probe page that edits and reads dronebat;
+  `--no-probe` removes it. Keep one Seanime tab per browser: plugin replies reach only one.
 - Denshi check (hands-on): `pwsh -File tools/denshi-check.ps1`, then `-Done`. Denshi's UI only talks to port 43211.

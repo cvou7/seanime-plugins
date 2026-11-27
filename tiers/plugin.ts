@@ -1,9 +1,12 @@
 /// Tier list plugin source. tools/build.mjs inlines the includes and the page into dist/tier-list.ts.
-/// Denshi-check stage: reads the collection and rearranges in memory. It writes nothing, anywhere.
+/// All the rules are in controller.ts; this file only connects them to Seanime.
 
 function init() {
     $ui.register((ctx) => {
+        //@include shared/anilist.ts
         //@include tiers/model.ts
+        //@include tiers/state.ts
+        //@include tiers/controller.ts
 
         const webview = ctx.newWebview({
             slot: "screen",
@@ -16,30 +19,64 @@ function init() {
             },
         })
 
-        let titles: any[] = []
-        let board: any = null
+        const al = createAniList({
+            query: (query: string, variables: any) => $anilist.customQuery({ query: query, variables: variables }, $database.anilist.getToken()),
+            refresh: () => { $anilist.refreshAnimeCollection() },
+        })
 
-        function send() {
-            webview.channel.send("view", { tiers: TIERS, board: board, titles: titles })
+        const controller = createController({
+            al: al,
+            now: () => Date.now(),
+            storage: {
+                get: (key: string) => $storage.get(key) as any,
+                set: (key: string, value: string) => $storage.set(key, value),
+            },
+            // The raw collection keeps entries hidden from status lists. true = reload it from AniList.
+            load: () => {
+                let raw: any
+                try {
+                    raw = $anilist.getRawAnimeCollection(true)
+                } catch (e) {
+                    raw = $anilist.getRawAnimeCollection(false)
+                }
+                return rankable(toPlain(raw))
+            },
+        })
+
+        let openedAt = 0
+
+        function send(warning?: string) {
+            webview.channel.send("view", { view: controller.view(), warning: warning || "" })
+        }
+
+        // Runs one action, then always answers, so the page never stays "busy".
+        function act(action: () => any) {
+            let outcome: any
+            try {
+                outcome = action()
+            } catch (err: any) {
+                console.error("[tier-list]", String(err))
+                outcome = { ok: false, message: "Something went wrong: " + String(err), undo: false }
+            }
+            try { send() } catch (e) { }
+            webview.channel.send("result", outcome)
         }
 
         webview.channel.on("ready", () => {
             try {
-                if (!board) {
-                    // Collection values arrive as wrapped Go values; plain JSON makes them comparable.
-                    titles = rankable(JSON.parse(JSON.stringify($anilist.getRawAnimeCollection(false))))
-                    board = importBoard(titles)
-                }
-                send()
+                // The page repeats "ready" while it waits; those repeats must not reload everything.
+                if (Date.now() - openedAt < 5000) return send()
+                const opened = controller.open()
+                openedAt = Date.now()
+                send(opened.warning)
             } catch (err: any) {
+                console.error("[tier-list]", String(err))
                 webview.channel.send("failed", String(err))
             }
         })
-
-        webview.channel.on("drop", (p: any) => {
-            board = move(board, p.id, p.tier, p.beforeId)
-            send()
-        })
+        webview.channel.on("import", () => act(() => controller.importScores()))
+        webview.channel.on("drop", (p: any) => act(() => controller.drop(p.id, p.tier, p.beforeId, p.shown, () => send())))
+        webview.channel.on("undo", () => act(() => controller.undo()))
 
         webview.setContent(() => "@@PAGE@@")
     })

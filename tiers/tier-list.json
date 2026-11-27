@@ -13,7 +13,7 @@
     "payloadURI": "@@PAYLOAD@@",
     "plugin": {
         "version": "1",
-        "permissions": { "scopes": ["anilist", "storage"] }
+        "permissions": { "scopes": ["anilist", "anilist-token", "database", "storage"] }
     },
     "isDevelopment": true
 }
