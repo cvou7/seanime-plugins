@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+html { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: transparent; color: #f3f3f5; font: 13px system-ui, sans-serif; }
+header { flex: none; display: flex; align-items: baseline; gap: 12px; padding: 4px 12px 8px; }
+h1 { font-size: 20px; margin: 0; }
+.muted { color: #9b9ba4; }
+#page { flex: 1; min-height: 0; display: flex; gap: 12px; padding: 0 12px 12px; }
+#board { flex: 1; overflow: auto; }
+aside { width: 340px; flex: none; display: flex; flex-direction: column; background: rgba(255,255,255,0.04); border-radius: 10px; }
+@media (max-width: 1500px) { aside { width: 240px; } }
+aside h2 { font-size: 13px; margin: 0; padding: 10px; }
+.row { display: flex; border-top: 1px solid rgba(255,255,255,0.08); min-height: 92px; }
+.label { width: 84px; flex: none; padding: 8px; text-align: center; }
+.label b { display: block; font-size: 28px; font-weight: 650; }
+.grid { flex: 1; display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; padding: 8px; align-content: start; }
+#unranked { flex: 1; overflow: auto; }
+.card { cursor: grab; min-width: 0; border-radius: 8px; }
+.art { position: relative; aspect-ratio: 2 / 3; border-radius: 8px; background: #222 center / cover; }
+.tag { position: absolute; top: 4px; padding: 1px 5px; border-radius: 8px; background: rgba(0,0,0,0.75); font-size: 11px; }
+.rank { left: 4px; }
+.dropped { right: 4px; color: #e0b36a; }
+.title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 3px; }
+.score { font-variant-numeric: tabular-nums; color: #d4d4da; }
+.over { outline: 2px solid #f3f3f5; outline-offset: -2px; }
+::-webkit-scrollbar { width: 8px; }
+::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.18); border-radius: 4px; }
+</style></head><body>
+<header><h1>Tier list</h1><span id="count" class="muted">Loading...</span><span class="muted">Drag check: nothing is saved or written.</span></header>
+<div id="page"><div id="board"></div><aside><h2 id="unrankedHead">Unranked</h2><div id="unranked" class="grid"></div></aside></div>
+<script>
+var dragId = null, loaded = false;
+function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
+// A drop target: tier null means Unranked, beforeId null means the end.
+function target(node, tier, beforeId) {
+  node.ondragover = function (e) { e.preventDefault(); e.stopPropagation(); node.classList.add("over"); };
+  node.ondragleave = function () { node.classList.remove("over"); };
+  node.ondrop = function (e) {
+    e.preventDefault(); e.stopPropagation(); node.classList.remove("over");
+    if (dragId !== null) window.webview.send("drop", { id: dragId, tier: tier, beforeId: beforeId });
+    dragId = null;
+  };
+}
+function card(t, rank, tier) {
+  var c = el("div", "card"); c.draggable = true; c.title = t.title; c.dataset.id = t.id;
+  var art = el("div", "art"); if (t.cover) art.style.backgroundImage = "url(\"" + t.cover + "\")";
+  if (rank) art.appendChild(el("span", "tag rank", "#" + rank));
+  if (t.status === "DROPPED") art.appendChild(el("span", "tag dropped", "Dropped"));
+  c.appendChild(art); c.appendChild(el("div", "title", t.title));
+  c.appendChild(el("div", "score", t.score ? (t.score / 10).toFixed(1) : "No score"));
+  c.ondragstart = function (e) { dragId = t.id; e.dataTransfer.setData("text/plain", String(t.id)); e.dataTransfer.effectAllowed = "move"; };
+  // A poster in Unranked is part of the Unranked drop area.
+  target(c, tier, tier ? t.id : null);
+  return c;
+}
+function render(v) {
+  loaded = true;
+  var byId = {}, placed = {}, rank = 0;
+  v.titles.forEach(function (t) { byId[t.id] = t; });
+  var box = document.getElementById("board"); var top = box.scrollTop; box.textContent = "";
+  v.tiers.forEach(function (tier) {
+    var row = el("div", "row"), label = el("div", "label"), grid = el("div", "grid"), ids = v.board[tier.id];
+    label.appendChild(el("b", "", tier.id));
+    label.appendChild(el("div", "muted", (tier.min / 10) + "–" + (tier.max / 10)));
+    label.appendChild(el("div", "muted", ids.length + (ids.length === 1 ? " title" : " titles")));
+    ids.forEach(function (id) { placed[id] = true; grid.appendChild(card(byId[id], ++rank, tier.id)); });
+    row.dataset.tier = tier.id; target(row, tier.id, null);
+    row.appendChild(label); row.appendChild(grid); box.appendChild(row);
+  });
+  box.scrollTop = top;
+  var rest = v.titles.filter(function (t) { return !placed[t.id]; })
+    .sort(function (a, b) { return (b.finished - a.finished) || a.title.localeCompare(b.title); });
+  var list = document.getElementById("unranked"); list.textContent = "";
+  rest.forEach(function (t) { list.appendChild(card(t, 0, null)); });
+  target(document.querySelector("aside"), null, null);
+  document.getElementById("unrankedHead").textContent = "Unranked · " + rest.length + " · newest finish first";
+  document.getElementById("count").textContent = rank + " ranked · " + rest.length + " unranked";
+}
+window.webview.on("view", render);
+window.webview.on("failed", function (m) { loaded = true; document.getElementById("count").textContent = "Could not load: " + m; });
+(function ready(n) {
+  if (loaded || n > 10) return;
+  window.webview.send("ready", {});
+  setTimeout(function () { ready(n + 1); }, 3000);
+})(0);
+</script>
+</body></html>

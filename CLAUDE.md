@@ -1,0 +1,23 @@
+# seanime-plugins
+
+Two Seanime plugins: the tier list (`tiers/`) and later sequels (`sequels/`). Helpers both use are in
+`shared/`. Docs, tickets and reports are in `docs/`; start with `docs/brief.md`.
+
+## Rules
+
+- **Throwaway AniList account only** (dronebat, ID 8407567). Never write to the owner's account and never
+  turn the account guard off without asking.
+- Test only in the test Seanime on `127.0.0.1:43311` (data in `.test-data`, never committed). The owner's
+  own Seanime is not touched.
+- No git push until the owner gives a remote. No UI libraries from a CDN at runtime.
+- The brief's S1 rules apply to every plugin (write by list entry `id`, fresh reads, plain-JSON conversion).
+
+## Run
+
+- Test server: `pwsh -File restart-test-seanime.ps1`
+- Build and install into the test server: `node tools/build.mjs`
+  (writes `dist/` and a manifest with `isDevelopment: true` into `.test-data/extensions`).
+- Load in development mode: restart the test server once, then use Reload on the plugin in
+  Seanime's Extensions page after each build.
+- Tests: `node --test tiers/test/*.test.ts` (Node 24, no dependencies).
+- Denshi check (hands-on): `pwsh -File tools/denshi-check.ps1`, then `-Done`. Denshi's UI only talks to port 43211.

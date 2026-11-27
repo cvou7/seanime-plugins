@@ -1,0 +1,15 @@
+# throwaway sign-in, server data and tokens
+.test-data/
+.env
+*.token
+*.db
+*.log
+# build output and local screenshots
+dist/
+shots/
+node_modules/
+# S1 throwaway test plugin and its driver scripts
+tier-list-test/
+/al.mjs
+/drive.mjs
+/q7.mjs

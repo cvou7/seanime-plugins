@@ -1,0 +1,19 @@
+{
+    "id": "tier-list",
+    "name": "Tier list",
+    "version": "0.1.0",
+    "manifestURI": "",
+    "language": "typescript",
+    "type": "plugin",
+    "description": "Your anime tier list. Writes only to the throwaway AniList account.",
+    "author": "local",
+    "icon": "",
+    "website": "",
+    "lang": "multi",
+    "payloadURI": "@@PAYLOAD@@",
+    "plugin": {
+        "version": "1",
+        "permissions": { "scopes": ["anilist", "storage"] }
+    },
+    "isDevelopment": true
+}
