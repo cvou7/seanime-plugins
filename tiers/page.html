@@ -4,7 +4,7 @@
 html { color-scheme: dark; background: #000; }
 * { box-sizing: border-box; }
 body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #000; color: #e0e0e3; font: 13px "Tier Inter", system-ui, sans-serif; }
-header { flex: none; display: flex; align-items: center; gap: 12px; padding: 4px 12px 8px; }
+header { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 4px 12px 8px; }
 h1 { font-size: 20px; margin: 0; }
 .muted { color: #9b9ba4; }
 .grow { flex: 1; }
@@ -21,7 +21,49 @@ aside { width: 340px; flex: none; display: flex; flex-direction: column; backgro
 aside h2 { font-size: 13px; margin: 0; padding: 10px; }
 .row { display: flex; border-top: 1px solid rgba(255,255,255,0.08); min-height: 92px; }
 .label { width: 84px; flex: none; padding: 8px; text-align: center; }
-.label b { display: block; font-size: 28px; font-weight: 650; }
+.label b { display: block; font-size: 28px; font-weight: 650; overflow-wrap: anywhere; }
+.label b.long { font-size: 15px; }
+#views { display: flex; }
+#views button { border-radius: 0; margin-left: -1px; }
+#views button:first-child { border-radius: 8px 0 0 8px; }
+#views button:last-child { border-radius: 0 8px 8px 0; }
+#views button.on { background: #e0e0e3; color: #000; }
+#placeAll { margin: 0 10px 8px; }
+/* List view */
+.head { position: sticky; top: 0; z-index: 1; display: flex; gap: 10px; align-items: baseline; padding: 6px 8px; background: #000; border-top: 1px solid rgba(255,255,255,0.14); }
+.head b { font-size: 18px; font-weight: 650; }
+.list { min-height: 8px; }
+.item { display: flex; align-items: center; gap: 10px; padding: 3px 8px; }
+.item .num { width: 34px; flex: none; text-align: right; font-variant-numeric: tabular-nums; color: #9b9ba4; }
+.item .thumb { width: 28px; height: 40px; flex: none; border-radius: 4px; background: #222 center / cover; }
+.item .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item .amber { color: #e0b36a; }
+.item .red { color: #f19a9a; }
+.item .value { width: 76px; flex: none; text-align: right; }
+/* Place view */
+.stage { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 12px; text-align: center; padding: 12px; }
+.stage h2 { margin: 0; font-size: 17px; }
+.stage p { margin: 0; }
+.stage .big { width: min(240px, 34vw, 28vh); }
+.duel { display: flex; gap: 32px; align-items: flex-start; justify-content: center; }
+.duel .choice { background: none; border: 0; padding: 6px; width: min(300px, 38vw, 36vh); }
+.duel .choice:hover { outline: 2px solid #e0e0e3; }
+.choice .art, .stage .big .art { width: 100%; }
+.choice div:not(.art) { margin-top: 4px; }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+.buttons button small { display: block; color: #9b9ba4; }
+/* Tier Setup */
+#setup { max-width: 760px; margin: 0 auto; padding: 4px 8px 16px; }
+#setup input { background: #17171a; color: #e0e0e3; border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; padding: 5px 8px; font: inherit; }
+#setup input.tname { width: 140px; }
+#setup input.starts { width: 64px; }
+#setup input:disabled { opacity: 0.5; }
+button:disabled { opacity: 0.5; cursor: default; }
+.tier { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 8px 0; border-top: 1px solid rgba(255,255,255,0.08); }
+.tier .range { width: 88px; font-variant-numeric: tabular-nums; }
+.tier .ask { width: 100%; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; color: #f19a9a; }
+.add { margin: 2px 0; padding: 1px 8px; font-size: 11px; }
+#problem { color: #f19a9a; min-height: 20px; margin: 8px 0; }
 .grid { flex: 1; display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; padding: 8px; align-content: start; }
 #unranked { flex: 1; overflow: auto; }
 .card { cursor: grab; min-width: 0; border-radius: 8px; }
@@ -53,13 +95,17 @@ s { color: #9b9ba4; margin-right: 5px; }
 </style></head><body>
 <header>
   <h1>Tier list</h1><span id="count" class="muted">Loading...</span><span id="waiting"></span><span class="grow"></span>
+  <span id="views" hidden><button id="vboard">Board</button><button id="vlist">List</button><button id="vplace">Place</button></span>
+  <button id="tiers" hidden>Tier Setup</button>
   <button id="undo" hidden></button><button id="history" hidden>History</button><button id="import" hidden>Import scores</button>
   <span id="match" hidden>Scores match AniList</span><button id="sync" class="primary" hidden></button>
 </header>
-<div id="page"><div id="board"></div><aside hidden><h2 id="unrankedHead">Unranked</h2><div id="unranked" class="grid"></div></aside></div>
+<div id="page"><div id="board"></div><aside hidden><h2 id="unrankedHead">Unranked</h2><button id="placeAll" hidden></button><div id="unranked" class="grid"></div></aside></div>
 <div id="shade" hidden><div id="sheet"><h2 id="heading"></h2><div id="body"></div><div id="actions"></div></div></div>
 <div id="toast"></div>
 <script>
+/*@@LOGIC@@*/
+var last = null, tab = "board", session = null, setup = null, shown = "";
 var dragId = null, moving = 0, loaded = false, busy = false, pushing = false, slowTimer = null, quietTimer = null, toastTimer = null, armed = false;
 function $(id) { return document.getElementById(id); }
 function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
@@ -151,7 +197,7 @@ function showHistory(list) {
     list.forEach(function (snap) {
       var line = el("div", "line"), name = el("span", "name wrap");
       name.appendChild(el("div", "", snap.why));
-      var counts = snap.tiers.map(function (t) { return t.id + " " + t.count; }).join(" · ");
+      var counts = snap.tiers.map(function (t) { return t.name + " " + t.count; }).join(" · ");
       name.appendChild(el("div", "muted", new Date(snap.at).toLocaleString() + " · " + snap.ranked + " ranked, " + snap.unranked + " unranked · " + counts));
       var go = el("button", "", "Restore..."), sure = false;
       go.onclick = function () {
@@ -180,25 +226,36 @@ $("import").onclick = function () {
 };
 function disarm() { armed = false; $("import").textContent = "Import scores"; }
 
-// ---- the board
-// Moves the poster at once. Scores and ranks follow when the plugin answers.
+// ---- the board and the list
+function range(t) { return (t.min / 10) + "–" + (t.max / 10); }
+function art(c) {
+  var a = el("div", "art");
+  if (c.cover) a.style.backgroundImage = "url(\"" + c.cover + "\")";
+  return a;
+}
+// Moves the title at once. Scores and ranks follow when the plugin answers.
 function moveNow(id, tier, beforeId) {
   var node = document.querySelector('.card[data-id="' + id + '"]');
   if (!node) return;
   if (!tier) return $("unranked").insertBefore(node, $("unranked").firstChild);
-  var grid = document.querySelector('.row[data-tier="' + tier + '"] .grid');
-  grid.insertBefore(node, beforeId === null ? null : grid.querySelector('.card[data-id="' + beforeId + '"]'));
+  var items = document.querySelector('[data-tier="' + tier + '"] .items');
+  items.insertBefore(node, beforeId === null ? null : items.querySelector('.card[data-id="' + beforeId + '"]'));
 }
-// A drop target. A poster means "just before it", a row "at its end", the Unranked column "un-rank".
-// Where the node sits is read at drop time, because a poster may have moved since it was drawn.
+// A drop target. A title means "just before it", a Board row "at its end", a List heading "at its
+// top", the Unranked column "un-rank". Read at drop time, because a title may have moved since.
 function target(node) {
   node.ondragover = function (e) { if (busy || dragId === null) return; e.preventDefault(); e.stopPropagation(); node.classList.add("over"); };
   node.ondragleave = function () { node.classList.remove("over"); };
   node.ondrop = function (e) {
     e.preventDefault(); e.stopPropagation(); node.classList.remove("over");
-    var row = node.closest(".row"), tier = row ? row.dataset.tier : null;
-    var beforeId = tier && node.classList.contains("card") ? Number(node.dataset.id) : null;
-    if (dragId === null || busy || beforeId === dragId) return;
+    var row = node.closest("[data-tier]"), tier = row ? row.dataset.tier : null, beforeId = null;
+    if (dragId === null || busy) return;
+    if (tier && node.classList.contains("card")) beforeId = Number(node.dataset.id);
+    if (tier && node.classList.contains("head")) {
+      var first = Array.prototype.filter.call(row.querySelectorAll(".card"), function (n) { return Number(n.dataset.id) !== dragId; })[0];
+      beforeId = first ? Number(first.dataset.id) : null;
+    }
+    if (beforeId === dragId) return;
     var id = dragId;
     dragId = null;
     moving++;
@@ -207,64 +264,394 @@ function target(node) {
     window.webview.send("drop", { id: id, tier: tier, beforeId: beforeId });
   };
 }
-function card(c) {
-  var n = el("div", "card"); n.draggable = true; n.title = c.title; n.dataset.id = c.id;
-  var art = el("div", "art"); if (c.cover) art.style.backgroundImage = "url(\"" + c.cover + "\")";
-  if (c.rank) art.appendChild(el("span", "tag rank", "#" + c.rank));
-  if (c.dropped) art.appendChild(el("span", "tag dropped", "Dropped"));
-  if (c.flagged) art.appendChild(el("span", "tag flag", "Changed on AniList"));
-  var score = c.next !== null ? change(c.score, c.next) : el("div", "score", c.score ? fmt(c.score) : "No score");
-  var line = el("div"); line.appendChild(score);
-  n.appendChild(art); n.appendChild(el("div", "title", c.title)); n.appendChild(line);
+function draggable(n, c) {
+  n.draggable = true; n.title = c.title; n.dataset.id = c.id;
   n.ondragstart = function (e) { dragId = c.id; e.dataTransfer.setData("text/plain", String(c.id)); e.dataTransfer.effectAllowed = "move"; };
   n.ondragend = function () { dragId = null; };
+  // Clicking an unranked title places it.
+  if (!c.rank) n.onclick = function () { if (!busy) placeOne(c.id); };
   target(n);
   return n;
 }
-function render(message) {
-  var v = message.view, box = $("board"), side = document.querySelector("aside");
-  loaded = true;
-  var top = box.scrollTop, sideTop = $("unranked").scrollTop;
+function scoreOf(c) {
+  return c.next !== null ? change(c.score, c.next) : el("div", "score", c.score ? fmt(c.score) : "No score");
+}
+function card(c) {
+  var n = el("div", "card"), a = art(c);
+  if (c.rank) a.appendChild(el("span", "tag rank", "#" + c.rank));
+  if (c.dropped) a.appendChild(el("span", "tag dropped", "Dropped"));
+  if (c.flagged) a.appendChild(el("span", "tag flag", "Changed on AniList"));
+  var line = el("div"); line.appendChild(scoreOf(c));
+  n.appendChild(a); n.appendChild(el("div", "title", c.title)); n.appendChild(line);
+  return draggable(n, c);
+}
+function listItem(c) {
+  var n = el("div", "card item"), thumb = el("div", "thumb"), value = el("div", "value");
+  if (c.cover) thumb.style.backgroundImage = "url(\"" + c.cover + "\")";
+  n.appendChild(el("span", "num", "#" + c.rank)); n.appendChild(thumb); n.appendChild(el("span", "name", c.title));
+  if (c.dropped) n.appendChild(el("span", "amber", "Dropped"));
+  if (c.flagged) n.appendChild(el("span", "red", "Changed on AniList"));
+  value.appendChild(scoreOf(c)); n.appendChild(value);
+  return draggable(n, c);
+}
+function drawBoard(box) {
+  last.rows.forEach(function (tier) {
+    var row = el("div", "row"), label = el("div", "label"), grid = el("div", "grid items"), n = tier.cards.length;
+    label.appendChild(el("b", tier.name.length > 2 ? "long" : "", tier.name));
+    label.appendChild(el("div", "muted", range(tier)));
+    label.appendChild(el("div", "muted", plural(n, "title")));
+    tier.cards.forEach(function (c) { grid.appendChild(card(c)); });
+    row.dataset.tier = tier.id; target(row);
+    row.appendChild(label); row.appendChild(grid); box.appendChild(row);
+  });
+}
+function drawList(box) {
+  last.rows.forEach(function (tier) {
+    var block = el("div"), head = el("div", "head"), items = el("div", "list items");
+    block.dataset.tier = tier.id;
+    head.appendChild(el("b", "", tier.name));
+    head.appendChild(el("span", "muted", range(tier) + " · " + plural(tier.cards.length, "title")));
+    tier.cards.forEach(function (c) { items.appendChild(listItem(c)); });
+    // The list area is a target too, so an empty tier can be dropped on.
+    target(head); target(items);
+    block.appendChild(head); block.appendChild(items); box.appendChild(block);
+  });
+}
+
+// ---- Place
+function findCard(id) {
+  var all = last.unranked.slice();
+  last.rows.forEach(function (r) { all = all.concat(r.cards); });
+  return all.filter(function (c) { return c.id === id; })[0];
+}
+function waitingIds() {
+  return placeQueue(last.unranked.map(function (c) { return c.id; }), session.skipped);
+}
+function newSession(mode, id) {
+  var from = tab !== "place" ? tab : (session ? session.from : "board");
+  return { mode: mode, from: from, id: id, step: 1, skipped: [], tier: null, search: null, placed: null };
+}
+function placeOne(id) { session = newSession("one", id); show("place"); }
+function placeEvery() { session = newSession("all", null); show("place"); }
+function leavePlace() { var from = session.from; session = null; show(from); }
+function nextTitle() {
+  session.id = null; session.step = 1; session.placed = null;
+  redraw();
+}
+function chooseTier(tier) {
+  session.tier = tier.id;
+  session.search = placeStart(tier.cards.map(function (c) { return c.id; }));
+  session.step = 2;
+  settle();
+}
+// Once the search has a position, the title is saved there.
+function settle() {
+  var s = session, search = s.search;
+  if (search.at === null || busy) return redraw();
+  s.step = "saving";
+  var beforeId = search.at < search.others.length ? search.others[search.at] : null;
+  send("place", { id: s.id, tier: s.tier, beforeId: beforeId }, "the save");
+  redraw();
+}
+function answered(answer) {
+  if (busy) return;
+  session.search = placeAnswer(session.search, answer);
+  settle();
+}
+// In a question, the left arrow picks the left title and the right arrow the right one.
+document.addEventListener("keydown", function (e) {
+  var pick = e.key === "ArrowLeft" ? "this" : e.key === "ArrowRight" ? "other" : null;
+  // A held key must not answer several questions.
+  if (!pick || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  if (tab !== "place" || setup || !$("shade").hidden || !session || session.step !== 2) return;
+  e.preventDefault();
+  answered(pick);
+});
+function buttonRow(list) {
+  var box = el("div", "buttons");
+  list.forEach(function (b) {
+    if (!b) return;
+    var n = el("button", b.primary ? "primary" : "", b.text); n.onclick = b.go; box.appendChild(n);
+  });
+  return box;
+}
+function finished(c) {
+  var d = c.finished, text = c.dropped ? "Dropped" : "Finished";
+  if (!d) return text + ", date unknown";
+  var year = Math.floor(d / 10000), month = Math.floor(d / 100) % 100, day = d % 100;
+  var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return text + " " + (month ? months[month - 1] + " " + (day ? day + ", " : "") : "") + year;
+}
+function drawPlace(box) {
+  var stage = el("div", "stage");
+  box.appendChild(stage);
+  if (!session) session = newSession("all", null);
+  var s = session;
+  // The title may have been dragged elsewhere, or left the list, since it was picked.
+  if (s.step === 1 || s.step === 2) {
+    var queue = waitingIds();
+    if (s.id !== null && queue.indexOf(s.id) < 0) { s.id = null; s.step = 1; }
+    if (s.id === null) s.id = queue.length ? queue[0] : null;
+  }
+  if (s.step === "saving") return stage.appendChild(el("p", "muted", "Saving..."));
+  var c = s.id === null ? null : findCard(s.id);
+  if (!c) {
+    stage.appendChild(el("p", "", "Everything is placed. New Completed and Dropped titles land here."));
+    stage.appendChild(buttonRow([{ text: "Done", primary: true, go: leavePlace }]));
+    return;
+  }
+  // The tier changed while a question waited: ask for the tier again.
+  var tier = null;
+  if (s.step === 2) {
+    tier = last.rows.filter(function (r) { return r.id === s.tier; })[0];
+    if (!tier || tier.cards.map(function (x) { return x.id; }).join() !== s.search.others.join()) s.step = 1;
+  }
+  if (s.mode === "all" && s.step !== 3) stage.appendChild(el("p", "muted", "Placing all · " + last.unranked.length + " left"));
+  if (s.step === 1) {
+    var big = el("div", "big"); big.appendChild(art(c)); stage.appendChild(big);
+    stage.appendChild(el("h2", "", c.title));
+    stage.appendChild(el("p", "muted", finished(c)));
+    stage.appendChild(el("p", "", "Roughly where does it belong?"));
+    var picker = el("div", "buttons");
+    last.rows.forEach(function (row) {
+      var n = el("button", "", row.name); n.appendChild(el("small", "", range(row)));
+      n.onclick = function () { if (!busy) chooseTier(row); };
+      picker.appendChild(n);
+    });
+    stage.appendChild(picker);
+    stage.appendChild(buttonRow([
+      s.mode === "all" && last.unranked.length > 1 && { text: "Skip for now", go: function () {
+        s.skipped = s.skipped.filter(function (id) { return id !== s.id; }).concat([s.id]);
+        nextTitle();
+      } },
+      { text: "Close", go: leavePlace }
+    ]));
+  } else if (s.step === 2) {
+    var search = s.search, other = findCard(search.others[search.mid]);
+    stage.appendChild(el("h2", "", "Tier " + tier.name + " · question " + (search.asked + 1) + " of about " + placeQuestions(search) + " · which is better?"));
+    var duel = el("div", "duel");
+    [[c, "this", finished(c)], [other, "other", "#" + other.rank + " · " + fmt(other.next !== null ? other.next : other.score)]].forEach(function (side) {
+      var n = el("button", "choice");
+      n.appendChild(art(side[0])); n.appendChild(el("div", "", side[0].title)); n.appendChild(el("div", "muted", side[2]));
+      n.onclick = function () { answered(side[1]); };
+      duel.appendChild(n);
+    });
+    stage.appendChild(duel);
+    stage.appendChild(el("p", "muted", "Click the better one, or use the left and right arrow keys."));
+    stage.appendChild(buttonRow([
+      { text: "Too close to call", go: function () { answered("close"); } },
+      { text: "Wrong tier", go: function () { s.step = 1; redraw(); } },
+      { text: "Close", go: leavePlace }
+    ]));
+  } else {
+    var p = s.placed, name = function (id) { var x = id === null ? null : findCard(id); return x ? x.title : null; };
+    stage.appendChild(el("p", "muted", "Placed"));
+    var done = el("div", "big"); done.appendChild(art(c)); stage.appendChild(done);
+    stage.appendChild(el("h2", "", c.title));
+    stage.appendChild(el("p", "", "#" + p.rank + " in tier " + p.tier + " · score " + fmt(p.score)));
+    var above = name(p.above), below = name(p.below);
+    stage.appendChild(el("p", "muted", (above ? "Below " + above : "Nothing above it") + " · " + (below ? "above " + below : "nothing below it")));
+    stage.appendChild(el("p", "muted", (p.shifted ? plural(p.shifted, "other title") + " in " + p.tier + " will change. " : "No other title changes. ") + "Nothing is sent until you sync."));
+    var upcoming = s.mode === "all" ? waitingIds()[0] : undefined;
+    stage.appendChild(buttonRow([
+      upcoming !== undefined && { text: "Next: " + name(upcoming), primary: true, go: function () { if (!busy) nextTitle(); } },
+      { text: "Done", primary: upcoming === undefined, go: leavePlace },
+      { text: "Undo placement", go: function () { if (!busy) send("undoPlace", {}, "the save"); } }
+    ]));
+  }
+}
+function placeAnswered(r) {
+  if (!session) return;
+  if (r.kind === "place") {
+    if (session.step !== "saving") return;
+    session.step = r.ok ? 3 : 1;
+    session.placed = r.placed;
+  } else if (r.ok) {
+    session.step = 1;
+    session.placed = null;
+  }
+  redraw();
+}
+
+// ---- Tier Setup. Nothing changes until Save.
+var previewSeq = 0, newTiers = 0;
+function openSetup(m) {
+  wait(false);
+  if (!m) return;
+  setup = { draft: { reset: false, tiers: m.tiers }, counts: m.counts, from: m, removing: null, error: "", changes: 0 };
+  redraw();
+  drawSetup();
+}
+function closeSetup() { setup = null; redraw(); }
+function titlesIn(t) {
+  return t.holds.reduce(function (n, id) { return n + (setup.counts[id] || 0); }, 0);
+}
+// "Starts at" as raw 0-100, or null when it is not a number with at most one decimal.
+function rawStart(text) {
+  var n = Number(text) * 10;
+  return text.trim() && Math.abs(n - Math.round(n)) < 1e-6 ? Math.round(n) : null;
+}
+function preview() {
+  setup.error = checkTiers(setup.draft.tiers);
+  setup.changes = 0;
+  setupTexts();
+  window.webview.send("preview", { seq: ++previewSeq, draft: setup.draft });
+}
+// Updates ranges and the Save button without redrawing, so typing keeps its place.
+function setupTexts() {
+  var tiers = setup.draft.tiers, rows = document.querySelectorAll("#setup .tier");
+  tiers.forEach(function (t, i) {
+    var top = i ? tiers[i - 1].min : 101;
+    rows[i].querySelector(".range").textContent = t.min === null || top === null ? "?" : (t.min / 10) + "–" + ((top - 1) / 10);
+  });
+  $("problem").textContent = setup.error;
+  $("save").textContent = setup.changes ? "Save and review" : "Save";
+  $("save").disabled = !!setup.error;
+}
+function changeTiers(tiers) { setup.draft.tiers = tiers; setup.removing = null; drawSetup(); }
+function drawSetup() {
+  var box = $("board"), tiers = setup.draft.tiers, top = box.scrollTop;
+  var wrap = el("div"); wrap.id = "setup";
   box.textContent = "";
+  box.appendChild(wrap);
+  wrap.appendChild(el("h2", "", "Tier Setup"));
+  wrap.appendChild(el("p", "muted", "Each tier runs from where it starts up to just below the one above. Only tiers whose range or titles change get new scores."));
+  function addButton(i, text) {
+    var n = el("button", "add", text);
+    n.onclick = function () { changeTiers(addTier(tiers, i, "t" + Date.now().toString(36) + (newTiers++))); };
+    wrap.appendChild(n);
+  }
+  tiers.forEach(function (t, i) {
+    addButton(i, i ? "+ Add a tier here" : "+ Add a tier above " + t.name);
+    var row = el("div", "tier"), name = el("input", "tname"), starts = el("input", "starts"), label = el("label", "muted", "Starts at ");
+    name.value = t.name; name.maxLength = 12; name.setAttribute("aria-label", "Tier name");
+    name.oninput = function () { t.name = name.value; preview(); };
+    starts.value = t.min === null ? "" : String(t.min / 10); starts.inputMode = "decimal";
+    starts.disabled = i === tiers.length - 1;
+    starts.oninput = function () { t.min = rawStart(starts.value); preview(); };
+    label.appendChild(starts);
+    var remove = el("button", "", "Remove");
+    remove.disabled = tiers.length <= 2;
+    remove.onclick = function () { setup.removing = i; drawSetup(); };
+    row.appendChild(name); row.appendChild(label); row.appendChild(el("span", "range"));
+    row.appendChild(el("span", "muted", plural(titlesIn(t), "title"))); row.appendChild(el("span", "grow")); row.appendChild(remove);
+    if (setup.removing === i) {
+      var r = removeTier(tiers, i), joined = r.tiers[r.into];
+      var upper = r.into ? r.tiers[r.into - 1].min : 101, ask = el("div", "ask");
+      ask.appendChild(el("span", "", "Remove tier " + t.name + "? Its " + plural(titlesIn(t), "title") + " will join " + joined.name +
+        ", and " + joined.name + "'s range becomes " + (joined.min / 10) + "–" + ((upper - 1) / 10) + "."));
+      var yes = el("button", "", "Remove"), no = el("button", "", "Keep it");
+      yes.onclick = function () { changeTiers(r.tiers); };
+      no.onclick = function () { setup.removing = null; drawSetup(); };
+      ask.appendChild(yes); ask.appendChild(no); row.appendChild(ask);
+    }
+    wrap.appendChild(row);
+  });
+  var problem = el("div"); problem.id = "problem"; wrap.appendChild(problem);
+  var actions = el("div", "buttons"), reset = el("button", "", "Reset to S, A, B, C, D"), cancel = el("button", "", "Cancel"), save = el("button", "primary", "Save");
+  reset.onclick = function () {
+    setup.counts = setup.from.resetCounts;
+    setup.draft.reset = true;
+    changeTiers(JSON.parse(JSON.stringify(setup.from.resetTiers)));
+  };
+  cancel.onclick = closeSetup;
+  save.id = "save";
+  save.onclick = function () { if (!busy) send("saveTiers", setup.draft, "the save"); };
+  actions.appendChild(reset); actions.appendChild(cancel); actions.appendChild(save);
+  wrap.appendChild(actions);
+  box.scrollTop = top;
+  preview();
+}
+function previewed(m) {
+  if (!setup || m.seq !== previewSeq) return;
+  setup.error = m.error;
+  setup.changes = m.changes;
+  setupTexts();
+}
+function tiersAnswered(r) {
+  if (!r.saved) return;
+  closeSetup();
+  if (r.changes) send("review", {});
+}
+
+// ---- which screen
+// Switching to Board or List pauses placing; Place resumes it.
+function show(name) {
+  setup = null;
+  if (session && session.step === 3) {
+    if (name === "place" && tab !== "place") session = newSession("all", null);
+    if (name !== "place") session = null;
+  }
+  tab = name;
+  window.webview.send("setView", { name: name });
+  redraw();
+}
+function redraw() {
+  var v = last, box = $("board"), side = document.querySelector("aside");
+  if (!v) return;
+  var where = setup ? "setup" : tab, top = where === shown ? box.scrollTop : 0, sideTop = $("unranked").scrollTop;
   $("page").classList.toggle("first", !!v.needsImport);
-  $("import").hidden = $("history").hidden = side.hidden = !!v.needsImport;
+  $("import").hidden = $("history").hidden = $("views").hidden = $("tiers").hidden = !!v.needsImport;
   $("sync").hidden = !v.pending;
   $("match").hidden = !!v.needsImport || !!v.pending;
   $("undo").hidden = !v.canUndo;
   if (v.canUndo) $("undo").textContent = "Undo last sync (" + v.canUndo + ")";
-  if (message.warning) toast({ ok: false, message: message.warning });
+  side.hidden = !!v.needsImport || !!setup || tab === "place";
+  ["board", "list", "place"].forEach(function (n) { $("v" + n).classList.toggle("on", !setup && tab === n); });
   if (v.needsImport) {
     $("count").textContent = "";
+    box.textContent = "";
     var empty = el("div"); empty.id = "empty";
     empty.appendChild(el("p", "", "Import builds your tier list from your AniList scores: " + v.found + " Completed and Dropped titles. It writes nothing to AniList."));
     var go = el("button", "", "Import scores"); go.onclick = function () { $("import").click(); };
     empty.appendChild(go); box.appendChild(empty);
     return;
   }
-  v.rows.forEach(function (tier) {
-    var row = el("div", "row"), label = el("div", "label"), grid = el("div", "grid"), n = tier.cards.length;
-    label.appendChild(el("b", "", tier.id));
-    label.appendChild(el("div", "muted", (tier.min / 10) + "–" + (tier.max / 10)));
-    label.appendChild(el("div", "muted", plural(n, "title")));
-    tier.cards.forEach(function (c) { grid.appendChild(card(c)); });
-    row.dataset.tier = tier.id; target(row);
-    row.appendChild(label); row.appendChild(grid); box.appendChild(row);
-  });
-  box.scrollTop = top;
+  $("count").textContent = v.ranked + " ranked · " + v.unranked.length + " unranked · Completed and Dropped";
+  $("sync").textContent = "Sync " + plural(v.pending || 0, "change");
+  $("vplace").textContent = "Place · " + v.unranked.length;
+  $("placeAll").hidden = !v.unranked.length;
+  $("placeAll").textContent = "Place all " + v.unranked.length + ", one by one";
   var list = $("unranked"); list.textContent = "";
   v.unranked.forEach(function (c) { list.appendChild(card(c)); });
   list.scrollTop = sideTop;
   target(side);
   $("unrankedHead").textContent = "Unranked · " + v.unranked.length + " · newest finish first";
-  $("count").textContent = v.ranked + " ranked · " + v.unranked.length + " unranked · Completed and Dropped";
-  $("sync").textContent = "Sync " + plural(v.pending || 0, "change");
+  shown = where;
+  // Tier Setup draws itself, so that a view arriving does not wipe what is being typed.
+  if (setup) return;
+  box.textContent = "";
+  if (tab === "list") drawList(box);
+  else if (tab === "place") drawPlace(box);
+  else drawBoard(box);
+  box.scrollTop = top;
 }
-// While later drops are still on their way, an older view would put posters back for a moment.
+function render(message) {
+  last = message.view;
+  if (!loaded) tab = last.lastView || "board";
+  loaded = true;
+  if (message.warning) toast({ ok: false, message: message.warning });
+  redraw();
+}
+$("vboard").onclick = function () { show("board"); };
+$("vlist").onclick = function () { show("list"); };
+$("vplace").onclick = function () { show("place"); };
+$("placeAll").onclick = function () { if (!busy) placeEvery(); };
+$("tiers").onclick = function () { if (!busy && !setup) send("setup", {}); };
+
+// While later drops are still on their way, an older view would put titles back for a moment.
 window.webview.on("view", function (m) { if (moving > 1) return; render(m); if (!busy) $("waiting").textContent = ""; });
-window.webview.on("result", function (r) { if (r.drop) moving = Math.max(0, moving - 1); else if (!pushing) wait(false); toast(r); });
+window.webview.on("result", function (r) {
+  if (r.drop) moving = Math.max(0, moving - 1); else if (!pushing) wait(false);
+  toast(r);
+  if (r.kind === "place" || r.kind === "undoPlace") placeAnswered(r);
+  if (r.kind === "tiers") tiersAnswered(r);
+});
 window.webview.on("review", showReview);
 window.webview.on("progress", showProgress);
 window.webview.on("history", showHistory);
+window.webview.on("setup", openSetup);
+window.webview.on("preview", previewed);
 window.webview.on("failed", function (m) { loaded = true; wait(false); $("count").textContent = "Could not load: " + m; });
 setTimeout(function () { if (!loaded) $("waiting").textContent = "Waiting for AniList..."; }, 2500);
 (function ready(n) {

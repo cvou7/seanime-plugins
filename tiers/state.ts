@@ -1,16 +1,22 @@
 // Stored tier-list state and the rules that change it. Pure; inlined after model.ts.
-// State: board {tier: [mediaId]} (anything not on it is Unranked),
+// State: tiers [{id, name, min}] top first, board {tier id: [mediaId]} (anything not on it is Unranked),
 // items {mediaId: {e: list entry id, t: the plugin's score, s: AniList score as last seen,
 // f: 1 when AniList was changed outside the plugin}}, away {mediaId: {tier, index, item}}.
-import { TIERS, move, importBoard, byFinish } from "./model.ts"
+import { move, importBoard, tierForScore, byFinish } from "./model.ts"
+import { DEFAULT_TIERS, ranged, checkTiers } from "./logic.mjs"
 
 export function clone(value: any): any {
     return JSON.parse(JSON.stringify(value))
 }
 
+// State saved before T3 has no tiers: it used the default ones.
+export function upgrade(state: any): any {
+    if (state && !state.tiers) state.tiers = clone(DEFAULT_TIERS)
+    return state
+}
+
 // Spread: titles are spaced evenly across the tier's range, best first. One sits mid-range.
-export function spread(tierId: string, count: number): number[] {
-    const tier = TIERS.filter((t) => t.id === tierId)[0]
+export function spread(tier: { min: number, max: number }, count: number): number[] {
     const out: number[] = []
     for (let i = 0; i < count; i++) {
         // Never 0: on AniList that means "no score".
@@ -20,14 +26,20 @@ export function spread(tierId: string, count: number): number[] {
 }
 
 export function tierOf(board: any, id: number): string | null {
-    const hit = TIERS.filter((t) => board[t.id].indexOf(id) >= 0)[0]
-    return hit ? hit.id : null
+    return Object.keys(board).filter((t) => board[t].indexOf(id) >= 0)[0] || null
 }
 
-export function importState(titles: any[]): any {
+// Re-spreads one tier's scores. range comes from ranged().
+function respread(state: any, range: any): void {
+    const ids = state.board[range.id]
+    const scores = spread(range, ids.length)
+    ids.forEach((x: number, i: number) => (state.items[x].t = scores[i]))
+}
+
+export function importState(titles: any[], tiers: any[] = DEFAULT_TIERS): any {
     const items: any = {}
     titles.forEach((t) => (items[t.id] = { e: t.entryId, t: t.score, s: t.score, f: 0 }))
-    return { v: 1, board: importBoard(titles), items: items, away: {} }
+    return { v: 1, tiers: clone(tiers), board: importBoard(titles, tiers), items: items, away: {} }
 }
 
 // Titles whose score in the collection is not the one last seen. The caller confirms these with a
@@ -67,7 +79,8 @@ export function reconcile(old: any, titles: any[], confirmed: any): any {
         const back = state.away[t.id]
         if (!item && back) {
             item = state.items[t.id] = back.item
-            if (back.tier) state.board[back.tier].splice(back.index, 0, t.id)
+            // Its tier may have been removed since; then it waits in Unranked.
+            if (back.tier && state.board[back.tier]) state.board[back.tier].splice(back.index, 0, t.id)
             delete state.away[t.id]
         }
         // New titles land in Unranked.
@@ -89,12 +102,85 @@ export function drop(old: any, id: number, tier: string | null, beforeId: number
     item.f = 0
     if (!tier) item.t = 0
     const touched = from === tier ? [tier] : [from, tier]
-    touched.forEach((tierId) => {
-        if (!tierId) return
-        const scores = spread(tierId, board[tierId].length)
-        board[tierId].forEach((x: number, i: number) => (state.items[x].t = scores[i]))
+    ranged(state.tiers).forEach((range: any) => {
+        if (touched.indexOf(range.id) >= 0) respread(state, range)
     })
     return state
+}
+
+// What the Place view shows once a title has a spot. old = the state before placing it.
+export function placedInfo(old: any, next: any, id: number): any {
+    const tierId = tierOf(next.board, id) as string
+    const order: number[] = []
+    next.tiers.forEach((t: any) => next.board[t.id].forEach((x: number) => order.push(x)))
+    const at = order.indexOf(id)
+    return {
+        id: id,
+        tier: next.tiers.filter((t: any) => t.id === tierId)[0].name,
+        rank: next.board[tierId].indexOf(id) + 1,
+        score: next.items[id].t,
+        above: at > 0 ? order[at - 1] : null,
+        below: at < order.length - 1 ? order[at + 1] : null,
+        shifted: next.board[tierId].filter((x: number) => x !== id && next.items[x].t !== old.items[x].t).length,
+    }
+}
+
+// The default tiers again, keeping the order: each title goes where its current score belongs.
+export function resetTiers(old: any): any {
+    const state = clone(old)
+    state.tiers = clone(DEFAULT_TIERS)
+    state.board = {}
+    state.tiers.forEach((t: any) => (state.board[t.id] = []))
+    old.tiers.forEach((t: any) => old.board[t.id].forEach((id: number) => {
+        const item = old.items[id]
+        state.board[tierForScore(item.f ? item.s : item.t, state.tiers)].push(id)
+    }))
+    // Titles that left the list keep their tier only if it is still there.
+    Object.keys(state.away).forEach((id) => {
+        if (!state.board[state.away[id].tier]) state.away[id].tier = null
+    })
+    return state
+}
+
+// Saves a Tier Setup draft {reset, tiers: [{id, name, min, holds}]}. Only tiers whose range or
+// titles changed are re-spread. Returns {error} or {error: "", state, changes: titles whose planned
+// score differs from before, same: nothing at all changed}.
+export function setTiers(old: any, draft: any): any {
+    const error = checkTiers(draft.tiers)
+    if (error) return { error: error }
+    const base = draft.reset ? resetTiers(old) : old
+    const held: string[] = []
+    draft.tiers.forEach((t: any) => t.holds.forEach((h: string) => held.push(h)))
+    if (JSON.stringify(held.sort()) !== JSON.stringify(base.tiers.map((t: any) => t.id).sort())) {
+        return { error: "The tiers changed meanwhile. Open Tier Setup again." }
+    }
+    const state = clone(base)
+    state.tiers = draft.tiers.map((t: any) => ({ id: t.id, name: t.name.trim(), min: t.min }))
+    state.board = {}
+    draft.tiers.forEach((t: any) => {
+        state.board[t.id] = t.holds.reduce((ids: number[], h: string) => ids.concat(base.board[h]), [])
+    })
+    const before: any = {}
+    ranged(old.tiers).forEach((t: any) => (before[t.id] = t))
+    ranged(state.tiers).forEach((t: any) => {
+        const was = before[t.id]
+        const same = was && was.min === t.min && was.max === t.max &&
+            JSON.stringify(old.board[t.id]) === JSON.stringify(state.board[t.id])
+        if (!same) respread(state, t)
+    })
+    // Titles that left the list keep a place in whichever tier took over theirs.
+    Object.keys(state.away).forEach((id) => {
+        const back = state.away[id]
+        if (!back.tier) return
+        const now = draft.tiers.filter((t: any) => t.holds.indexOf(back.tier) >= 0)[0]
+        back.tier = now ? now.id : null
+    })
+    let changes = 0
+    state.tiers.forEach((t: any) => state.board[t.id].forEach((id: number) => {
+        if (state.items[id].t !== old.items[id].t) changes++
+    }))
+    const shape = (s: any) => JSON.stringify(s.tiers.map((t: any) => [t.id, t.name, t.min, s.board[t.id]]))
+    return { error: "", state: state, changes: changes, same: shape(state) === shape(old) }
 }
 
 // Pending = ranked, not flagged, and the plugin's score differs from AniList's.
@@ -114,8 +200,8 @@ export function view(state: any, titles: any[]): any {
             rank: ranked ? ++rank : 0, score: item.s, next: next, flagged: !!item.f,
         }
     }
-    const rows = TIERS.map((tier) => ({
-        id: tier.id, min: tier.min, max: tier.max,
+    const rows = ranged(state.tiers).map((tier: any) => ({
+        id: tier.id, name: tier.name, min: tier.min, max: tier.max,
         cards: state.board[tier.id].map((id: number) => {
             placed[id] = true
             return card(id, true)

@@ -84,10 +84,10 @@ function crowded(count: number) {
 }
 
 test("spread spaces a tier evenly, best first; one title sits mid-range", () => {
-    assert.deepEqual(spread("S", 1), [98])
-    assert.deepEqual(spread("A", 3), [93, 90, 87])
-    assert.deepEqual(spread("B", 2), [81, 74])
-    assert.equal(Math.min(...spread("D", 200)), 1)
+    assert.deepEqual(spread({ min: 95, max: 100 }, 1), [98])
+    assert.deepEqual(spread({ min: 85, max: 94 }, 3), [93, 90, 87])
+    assert.deepEqual(spread({ min: 70, max: 84 }, 2), [81, 74])
+    assert.equal(Math.min(...spread({ min: 0, max: 49 }, 200)), 1)
 })
 
 test("import keeps every score and writes nothing", () => {
@@ -344,4 +344,24 @@ test("opening while AniList is unreachable keeps the stored board and says so", 
     const c = w.make()
     assert.match(c.open().warning, /AniList didn't answer/)
     assert.deepEqual(row(c.view(), "B"), [3])
+})
+
+test("placing and tier changes are refused while a push runs", () => {
+    const { c } = crowded(30)
+    const tiers = c.setup().tiers
+    c.review()
+    c.confirm()
+    assert.equal(c.place(1, "B", null).ok, false)
+    assert.equal(c.undoPlace().ok, false)
+    assert.equal(c.saveTiers({ reset: false, tiers }).ok, false)
+})
+
+test("a push after a tier change writes only those scores", () => {
+    const { w, c } = imported({ 1: 92, 2: 77, 3: 60 })
+    const tiers = c.setup().tiers
+    tiers[2].min = 75
+    c.saveTiers({ reset: false, tiers })
+    assert.equal(w.writes.length, 0)
+    push(w, c)
+    assert.deepEqual(w.writes, [{ id: 20, s: 80 }, { id: 30, s: 62 }])
 })

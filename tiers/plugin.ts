@@ -4,6 +4,7 @@
 function init() {
     $ui.register((ctx) => {
         //@include shared/anilist.ts
+        //@include tiers/logic.mjs
         //@include tiers/model.ts
         //@include tiers/state.ts
         //@include tiers/history.ts
@@ -131,6 +132,30 @@ function init() {
             outcome.drop = true
             return outcome
         }))
+        // kind tells the page which of its screens the answer belongs to.
+        function answer(kind: string, action: () => any) {
+            act(() => {
+                let outcome: any
+                try {
+                    outcome = action()
+                } catch (err: any) {
+                    outcome = failure(err)
+                }
+                outcome.kind = kind
+                return outcome
+            })
+        }
+        webview.channel.on("place", (p: any) => answer("place", () => controller.place(toPlain(p.id), toPlain(p.tier), toPlain(p.beforeId))))
+        webview.channel.on("undoPlace", () => answer("undoPlace", () => controller.undoPlace()))
+        webview.channel.on("saveTiers", (p: any) => answer("tiers", () => controller.saveTiers(toPlain(p))))
+        webview.channel.on("setView", (p: any) => controller.setView(toPlain(p).name))
+        webview.channel.on("setup", () => webview.channel.send("setup", controller.setup()))
+        webview.channel.on("preview", (p: any) => {
+            const asked = toPlain(p)
+            const out = controller.previewTiers(asked.draft)
+            out.seq = asked.seq
+            webview.channel.send("preview", out)
+        })
         webview.channel.on("review", () => webview.channel.send("review", controller.review()))
         webview.channel.on("confirm", () => push(() => controller.confirm()))
         webview.channel.on("undoPush", () => push(() => controller.undoPush()))

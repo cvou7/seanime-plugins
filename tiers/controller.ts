@@ -1,9 +1,9 @@
-// The rules for opening, importing, dropping, pushing, undoing and restoring. Everything outside is
+// The rules for opening, importing, dropping, placing, changing tiers, pushing, undoing and restoring. Everything outside is
 // passed in, so Node tests run it with a fake AniList. Inlined after state.ts and history.ts.
 // Only a push (or the Undo of one) writes to AniList.
-import { drop, importState, changedIds, reconcile, noteOutside, putAway, view } from "./state.ts"
+import { drop, importState, changedIds, reconcile, noteOutside, putAway, view, upgrade, tierOf, placedInfo, resetTiers, setTiers } from "./state.ts"
 import { snapshot, addSnapshot, readSnapshot, summary, restore } from "./history.ts"
-import { TIERS } from "./model.ts"
+import { DEFAULT_TIERS } from "./logic.mjs"
 import { ALLOWED_VIEWER_ID } from "../shared/anilist.ts"
 
 // AniList currently allows about 30 a minute, and every score in a request counts as one. Using all
@@ -21,6 +21,7 @@ export function createController(deps: { al: any, load: () => any[], storage: an
     let plan: any[] = []     // what the review on screen showed
     let run: any = null      // the push in progress
     let spent: any[] = []    // recent AniList use: {at, cost}
+    let beforePlace: any = null  // the state "Undo placement" goes back to
 
     function read(key: string): any {
         const text = deps.storage.get(key)
@@ -28,6 +29,9 @@ export function createController(deps: { al: any, load: () => any[], storage: an
     }
     function write(key: string, value: any): void {
         deps.storage.set(key, JSON.stringify(value))
+    }
+    function readState(): any {
+        return upgrade(read("state"))
     }
     function save(): void {
         write("state", state)
@@ -43,17 +47,27 @@ export function createController(deps: { al: any, load: () => any[], storage: an
         return { ok: ok, message: message }
     }
     function page(): any {
-        if (!state) return { needsImport: true, found: titles.length }
+        const lastView = read("lastView") || "board"
+        if (!state) return { needsImport: true, found: titles.length, lastView: lastView }
         const v = view(state, titles)
         v.canUndo = run ? 0 : lastPush().length
+        v.lastView = lastView
         return v
     }
+    // How many titles each tier holds.
+    function counts(s: any): any {
+        const out: any = {}
+        s.tiers.forEach((t: any) => (out[t.id] = s.board[t.id].length))
+        return out
+    }
+    const draftTiers = (tiers: any[]) => tiers.map((t) => ({ id: t.id, name: t.name, min: t.min, holds: [t.id] }))
     function keep(why: string, asOnAniList: boolean): void {
         write("snapshots", addSnapshot(read("snapshots") || [], snapshot(state, deps.now(), why, asOnAniList)))
     }
     // The board changed, so an earlier push can no longer be undone from the toolbar.
     function boardChanged(): void {
         plan = []
+        beforePlace = null
         // Storage writes are slow, so only when there is something to forget.
         if (lastPush().length) write("lastPush", [])
     }
@@ -137,6 +151,7 @@ export function createController(deps: { al: any, load: () => any[], storage: an
 
     function start(kind: string, changes: any[]): any {
         if (run) return busy()
+        beforePlace = null
         if (!changes.length) return result(false, "There is nothing to " + (kind === "undo" ? "undo." : "sync."))
         let userId = 0
         let fresh: any
@@ -228,8 +243,9 @@ export function createController(deps: { al: any, load: () => any[], storage: an
         open(): any {
             if (run) return { view: page(), warning: "" }
             plan = []
+            beforePlace = null
             titles = deps.load()
-            state = read("state")
+            state = readState()
             let warning = ""
             if (state) {
                 // Seanime silently hands back a saved copy of the collection when AniList is
@@ -257,9 +273,9 @@ export function createController(deps: { al: any, load: () => any[], storage: an
         importScores(): any {
             if (run) return busy()
             titles = deps.load()
-            state = read("state")
+            state = readState()
             if (state) keep("Before import", false)
-            state = importState(titles)
+            state = importState(titles, state ? state.tiers : DEFAULT_TIERS)
             save()
             boardChanged()
             const v = view(state, titles)
@@ -278,6 +294,70 @@ export function createController(deps: { al: any, load: () => any[], storage: an
             return result(true, "")
         },
 
+        // The last view used, so the page reopens on it.
+        setView(name: string): void {
+            if (["board", "list", "place"].indexOf(name) >= 0 && (read("lastView") || "board") !== name) write("lastView", name)
+        },
+
+        // Puts an unranked title where the Place questions found it. Writes nothing to AniList.
+        place(id: number, tier: string, beforeId: number | null): any {
+            if (run) return busy()
+            if (!state || !state.items[id] || tierOf(state.board, id)) return result(false, "That title is no longer in Unranked.")
+            if (!state.board[tier] || (beforeId !== null && state.board[tier].indexOf(beforeId) < 0)) {
+                return result(false, "The tier changed meanwhile. Place the title again.")
+            }
+            const old = state
+            state = drop(old, id, tier, beforeId)
+            save()
+            boardChanged()
+            beforePlace = old
+            const out = result(true, "")
+            out.placed = placedInfo(old, state, id)
+            return out
+        },
+        undoPlace(): any {
+            if (run) return busy()
+            if (!beforePlace) return result(false, "That placement can no longer be undone here. Use History or drag it.")
+            state = beforePlace
+            save()
+            boardChanged()
+            return result(true, "Placement undone.")
+        },
+
+        // What Tier Setup starts from, and what "Reset" would give.
+        setup(): any {
+            if (!state) return null
+            return {
+                tiers: draftTiers(state.tiers), counts: counts(state),
+                resetTiers: draftTiers(DEFAULT_TIERS), resetCounts: counts(resetTiers(state)),
+            }
+        },
+        previewTiers(draft: any): any {
+            if (!state) return { error: "Import first.", changes: 0 }
+            const next = setTiers(state, draft)
+            return { error: next.error, changes: next.changes || 0 }
+        },
+        // Saves the tiers. Scores that change become pending; nothing is written to AniList.
+        saveTiers(draft: any): any {
+            if (run) return busy()
+            if (!state) return result(false, "Import first.")
+            const next = setTiers(state, draft)
+            if (next.error) return result(false, next.error)
+            let out: any
+            if (next.same) {
+                out = result(true, "Nothing changed.")
+            } else {
+                keep("Before changing tiers", false)
+                state = next.state
+                save()
+                boardChanged()
+                out = result(true, next.changes ? "" : "Tiers saved. No scores change.")
+            }
+            out.saved = true
+            out.changes = next.changes
+            return out
+        },
+
         // Every pending change, old -> new, grouped by tier. confirm() pushes exactly this.
         review(): any {
             plan = []
@@ -289,7 +369,7 @@ export function createController(deps: { al: any, load: () => any[], storage: an
                         .map((c: any) => ({ id: c.id, from: c.score, to: c.next }))
                     if (!changes.length) return
                     plan = plan.concat(changes)
-                    groups.push({ tier: row.id, changes: changes.map((c: any) => ({ title: titleOf(c.id), from: c.from, to: c.to })) })
+                    groups.push({ tier: row.name, changes: changes.map((c: any) => ({ title: titleOf(c.id), from: c.from, to: c.to })) })
                 })
             }
             return { groups: groups, total: plan.length }
