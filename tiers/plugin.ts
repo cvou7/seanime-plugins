@@ -120,7 +120,17 @@ function init() {
             }
         })
         webview.channel.on("import", () => act(() => controller.importScores()))
-        webview.channel.on("drop", (p: any) => act(() => controller.drop(p.id, p.tier, p.beforeId)))
+        // Marked so the page can count the answers to drops it is still waiting for.
+        webview.channel.on("drop", (p: any) => act(() => {
+            let outcome: any
+            try {
+                outcome = controller.drop(p.id, p.tier, p.beforeId)
+            } catch (err: any) {
+                outcome = failure(err)
+            }
+            outcome.drop = true
+            return outcome
+        }))
         webview.channel.on("review", () => webview.channel.send("review", controller.review()))
         webview.channel.on("confirm", () => push(() => controller.confirm()))
         webview.channel.on("undoPush", () => push(() => controller.undoPush()))

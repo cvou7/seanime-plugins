@@ -54,7 +54,8 @@ export function createController(deps: { al: any, load: () => any[], storage: an
     // The board changed, so an earlier push can no longer be undone from the toolbar.
     function boardChanged(): void {
         plan = []
-        write("lastPush", [])
+        // Storage writes are slow, so only when there is something to forget.
+        if (lastPush().length) write("lastPush", [])
     }
     const busy = () => result(false, "A sync is running. Wait for it to finish or stop it.")
 

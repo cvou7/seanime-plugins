@@ -59,7 +59,7 @@ s { color: #9b9ba4; margin-right: 5px; }
 <div id="shade" hidden><div id="sheet"><h2 id="heading"></h2><div id="body"></div><div id="actions"></div></div></div>
 <div id="toast"></div>
 <script>
-var dragId = null, loaded = false, busy = false, pushing = false, slowTimer = null, quietTimer = null, toastTimer = null, armed = false;
+var dragId = null, moving = 0, loaded = false, busy = false, pushing = false, slowTimer = null, quietTimer = null, toastTimer = null, armed = false;
 function $(id) { return document.getElementById(id); }
 function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
 function fmt(raw) { return raw ? (raw / 10).toFixed(1) : "none"; }
@@ -180,18 +180,33 @@ $("import").onclick = function () {
 function disarm() { armed = false; $("import").textContent = "Import scores"; }
 
 // ---- the board
-// A drop target: tier null means Unranked, beforeId null means the end of the tier.
-function target(node, tier, beforeId) {
+// Moves the poster at once. Scores and ranks follow when the plugin answers.
+function moveNow(id, tier, beforeId) {
+  var node = document.querySelector('.card[data-id="' + id + '"]');
+  if (!node) return;
+  if (!tier) return $("unranked").insertBefore(node, $("unranked").firstChild);
+  var grid = document.querySelector('.row[data-tier="' + tier + '"] .grid');
+  grid.insertBefore(node, beforeId === null ? null : grid.querySelector('.card[data-id="' + beforeId + '"]'));
+}
+// A drop target. A poster means "just before it", a row "at its end", the Unranked column "un-rank".
+// Where the node sits is read at drop time, because a poster may have moved since it was drawn.
+function target(node) {
   node.ondragover = function (e) { if (busy || dragId === null) return; e.preventDefault(); e.stopPropagation(); node.classList.add("over"); };
   node.ondragleave = function () { node.classList.remove("over"); };
   node.ondrop = function (e) {
     e.preventDefault(); e.stopPropagation(); node.classList.remove("over");
+    var row = node.closest(".row"), tier = row ? row.dataset.tier : null;
+    var beforeId = tier && node.classList.contains("card") ? Number(node.dataset.id) : null;
     if (dragId === null || busy || beforeId === dragId) return;
-    send("drop", { id: dragId, tier: tier, beforeId: beforeId });
+    var id = dragId;
     dragId = null;
+    moving++;
+    hideToast();
+    moveNow(id, tier, beforeId);
+    window.webview.send("drop", { id: id, tier: tier, beforeId: beforeId });
   };
 }
-function card(c, tier) {
+function card(c) {
   var n = el("div", "card"); n.draggable = true; n.title = c.title; n.dataset.id = c.id;
   var art = el("div", "art"); if (c.cover) art.style.backgroundImage = "url(\"" + c.cover + "\")";
   if (c.rank) art.appendChild(el("span", "tag rank", "#" + c.rank));
@@ -202,7 +217,7 @@ function card(c, tier) {
   n.appendChild(art); n.appendChild(el("div", "title", c.title)); n.appendChild(line);
   n.ondragstart = function (e) { dragId = c.id; e.dataTransfer.setData("text/plain", String(c.id)); e.dataTransfer.effectAllowed = "move"; };
   n.ondragend = function () { dragId = null; };
-  target(n, tier, tier ? c.id : null);
+  target(n);
   return n;
 }
 function render(message) {
@@ -230,21 +245,22 @@ function render(message) {
     label.appendChild(el("b", "", tier.id));
     label.appendChild(el("div", "muted", (tier.min / 10) + "–" + (tier.max / 10)));
     label.appendChild(el("div", "muted", plural(n, "title")));
-    tier.cards.forEach(function (c) { grid.appendChild(card(c, tier.id)); });
-    row.dataset.tier = tier.id; target(row, tier.id, null);
+    tier.cards.forEach(function (c) { grid.appendChild(card(c)); });
+    row.dataset.tier = tier.id; target(row);
     row.appendChild(label); row.appendChild(grid); box.appendChild(row);
   });
   box.scrollTop = top;
   var list = $("unranked"); list.textContent = "";
-  v.unranked.forEach(function (c) { list.appendChild(card(c, null)); });
+  v.unranked.forEach(function (c) { list.appendChild(card(c)); });
   list.scrollTop = sideTop;
-  target(side, null, null);
+  target(side);
   $("unrankedHead").textContent = "Unranked · " + v.unranked.length + " · newest finish first";
   $("count").textContent = v.ranked + " ranked · " + v.unranked.length + " unranked · Completed and Dropped";
   $("sync").textContent = "Sync " + plural(v.pending || 0, "change");
 }
-window.webview.on("view", function (m) { render(m); if (!busy) $("waiting").textContent = ""; });
-window.webview.on("result", function (r) { if (!pushing) wait(false); toast(r); });
+// While later drops are still on their way, an older view would put posters back for a moment.
+window.webview.on("view", function (m) { if (moving > 1) return; render(m); if (!busy) $("waiting").textContent = ""; });
+window.webview.on("result", function (r) { if (r.drop) moving = Math.max(0, moving - 1); else if (!pushing) wait(false); toast(r); });
 window.webview.on("review", showReview);
 window.webview.on("progress", showProgress);
 window.webview.on("history", showHistory);
