@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { createAniList, ALLOWED_VIEWER_ID } from "../../shared/anilist.ts"
+import { createAniList, ALLOWED_VIEWER_ID, confirmedAccounts } from "../../shared/anilist.ts"
 import { createController, PER_MINUTE } from "../controller.ts"
 import { spread } from "../state.ts"
 
@@ -9,7 +9,7 @@ function world(scores: Record<number, number>) {
     const entries: any = {}
     Object.keys(scores).map(Number).forEach((id) => (entries[id] = { id: id * 10, mediaId: id, status: "COMPLETED", score: scores[id] }))
     const w: any = {
-        entries, viewer: ALLOWED_VIEWER_ID, down: false, failWrite: false, partial: 0, writes: [] as any[],
+        entries, viewer: ALLOWED_VIEWER_ID, name: "dronebat", down: false, failWrite: false, partial: 0, writes: [] as any[],
         requests: [] as any[], collection: null, store: {} as any, clock: 1000, onWrite: null,
     }
     const find = (id: number): any => Object.values(w.entries).find((x: any) => x.id === id)
@@ -17,7 +17,7 @@ function world(scores: Record<number, number>) {
         refresh: () => { },
         query: (query: string, v: any) => {
             if (w.down) throw new Error("dial tcp: connection refused")
-            if (query.includes("Viewer")) { w.requests.push({ at: w.clock, cost: 1 }); return { Viewer: { id: w.viewer } } }
+            if (query.includes("Viewer")) { w.requests.push({ at: w.clock, cost: 1 }); return { Viewer: { id: w.viewer, name: w.name } } }
             if (query.startsWith("mutation")) {
                 if (w.failWrite) throw new Error("500")
                 const parts = [...query.matchAll(/(a\d+): SaveMediaListEntry\(id: (\d+), scoreRaw: (\d+)\)/g)]
@@ -39,7 +39,7 @@ function world(scores: Record<number, number>) {
             w.requests.push({ at: w.clock, cost: 1 })
             return { Page: { mediaList: v.m.filter((m: number) => w.entries[m]).map((m: number) => ({ ...w.entries[m] })) } }
         },
-    })
+    }, () => confirmedAccounts(w.store.accounts))
     const load = () => Object.values(w.collection || w.entries).map((e: any) => ({
         id: e.mediaId, entryId: e.id, title: "T" + e.mediaId, cover: "", status: e.status, score: e.score, finished: 0,
     }))
@@ -315,8 +315,95 @@ test("another account is never written to", () => {
     c.drop(3, "A", null)
     c.review()
     w.viewer = 1
-    assert.match(c.confirm().message, /Writes are blocked/)
+    assert.match(c.confirm().message, /not the one this page was opened for/)
     assert.equal(w.writes.length, 0)
+})
+
+// ---- T4: a real account
+function realAccount() {
+    const w = world({ 1: 92, 3: 72 })
+    w.viewer = 555
+    w.name = "sorrowedwillow"
+    const c = w.make()
+    c.open()
+    c.importScores()
+    c.drop(3, "A", null)
+    return { w, c }
+}
+
+test("an account that is not confirmed is never written to, by the controller or the helper", () => {
+    const { w, c } = realAccount()
+    c.review()
+    assert.match(c.confirm("sorrowedwillow").message, /Writes are off for sorrowedwillow/)
+    assert.equal(w.writes.length, 0)
+})
+
+test("confirming needs the exact account name", () => {
+    const { w, c } = realAccount()
+    assert.equal(c.confirmAccount("dronebat").ok, false)
+    assert.equal(c.confirmAccount("").ok, false)
+    assert.equal(w.store.accounts, undefined)
+    assert.equal(c.confirmAccount(" SorrowedWillow ").ok, true)
+    assert.equal(c.view().account.confirmed, true)
+    assert.equal(w.writes.length, 0)
+})
+
+test("first push on a new account asks for the name, keeps a backup, then needs no name", () => {
+    const { w, c } = realAccount()
+    c.confirmAccount("sorrowedwillow")
+    c.review()
+    assert.equal(c.view().account.firstPush, true)
+    assert.match(c.confirm().message, /Type the account name/)
+    assert.match(c.confirm("someone").message, /Type the account name/)
+    assert.equal(w.writes.length, 0)
+    c.confirm("sorrowedwillow")
+    while (!c.step().none && c.running()) { }
+    assert.ok(w.writes.length > 0)
+    const snaps = JSON.parse(w.store["a555:snapshots"])
+    assert.equal(snaps.filter((s: any) => s.pinned).length, 1)
+    assert.match(snaps.find((s: any) => s.pinned).why, /Before first sync/)
+    assert.equal(c.view().account.firstPush, false)
+})
+
+test("each account keeps its own data", () => {
+    const { w, c } = realAccount()
+    assert.ok(w.store["a555:state"])
+    assert.equal(w.store.state, undefined)
+    w.viewer = ALLOWED_VIEWER_ID
+    w.name = "dronebat"
+    const d = w.make()
+    d.open()
+    assert.equal(d.view().needsImport, true)
+    d.importScores()
+    assert.ok(w.store.state)
+    w.viewer = 555
+    w.name = "sorrowedwillow"
+    const again = w.make()
+    again.open()
+    assert.equal(again.view().needsImport, undefined)
+})
+
+test("a pinned backup stays however many snapshots follow", () => {
+    const { w, c } = realAccount()
+    c.confirmAccount("sorrowedwillow")
+    c.review()
+    c.confirm("sorrowedwillow")
+    while (c.running()) c.step()
+    for (let i = 0; i < 35; i++) c.restoreSnapshot(JSON.parse(w.store["a555:snapshots"])[0].at)
+    const snaps = JSON.parse(w.store["a555:snapshots"])
+    assert.equal(snaps.filter((s: any) => s.pinned).length, 1)
+    assert.equal(snaps.length, 31)
+})
+
+test("a Tier Setup draft survives a reload and is dropped when saved", () => {
+    const { c, w } = realAccount()
+    const draft = { reset: false, tiers: c.setup().tiers.map((t: any, i: number) => (i === 0 ? { ...t, name: "Top" } : t)) }
+    c.saveDraft(draft)
+    const reopened = w.make()
+    reopened.open()
+    assert.equal(reopened.view().setupDraft.tiers[0].name, "Top")
+    assert.equal(reopened.saveTiers(draft).ok, true)
+    assert.equal(reopened.view().setupDraft, null)
 })
 
 test("opening picks up new, removed, returning and outside-changed titles", () => {
@@ -364,4 +451,9 @@ test("a push after a tier change writes only those scores", () => {
     assert.equal(w.writes.length, 0)
     push(w, c)
     assert.deepEqual(w.writes, [{ id: 20, s: 80 }, { id: 30, s: 62 }])
+})
+
+test("the helper itself refuses an unconfirmed account", () => {
+    const al = createAniList({ refresh: () => { }, query: () => ({ Viewer: { id: 555, name: "x" } }) }, () => confirmedAccounts(null))
+    assert.throws(() => al.writeScores([{ id: 1, score: 50 }]), /not been confirmed/)
 })

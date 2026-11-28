@@ -38,6 +38,24 @@ const page = read("tiers/page.html").replace("/*@@FONTS@@*/", () => fonts)
 const manifest = read("tiers/tier-list.json")
 build("tier-list", inline("tiers/plugin.ts").replace('"@@PAGE@@"', () => JSON.stringify(page)), manifest)
 
+// node tools/build.mjs --release: writes release/tier-list.ts and release/tier-list.json, the files Seanime
+// installs from GitHub (Extensions > Add extension > the manifest URL below). Committed, unlike dist/.
+// isDevelopment is left out; the account guard itself is in the code.
+if (process.argv.includes("--release")) {
+    const base = "https://raw.githubusercontent.com/cvou7/seanime-plugins/main/release/"
+    const code = readFileSync(join(root, "dist", "tier-list.ts"), "utf8")
+    const rel = JSON.parse(manifest)
+    delete rel.isDevelopment
+    rel.manifestURI = base + "tier-list.json"
+    rel.payloadURI = base + "tier-list.ts"
+    rel.description = "Your anime tier list: arrange titles into tiers, scores follow. Writes only after you confirm the account."
+    rel.version = process.env.TIER_VERSION || "0.4.0"
+    mkdirSync(join(root, "release"), { recursive: true })
+    writeFileSync(join(root, "release", "tier-list.ts"), code)
+    writeFileSync(join(root, "release", "tier-list.json"), JSON.stringify(rel, null, 4) + "\n")
+    console.log("release files in", join(root, "release"))
+}
+
 if (process.argv.includes("--probe")) {
     const probe = { ...JSON.parse(manifest), id: "tier-probe", name: "Probe (test only)", description: "Live checks." }
     build("tier-probe", inline("tools/probe/probe.ts"), JSON.stringify(probe, null, 4))

@@ -4,7 +4,7 @@
 import { drop, importState, changedIds, reconcile, noteOutside, putAway, view, upgrade, tierOf, placedInfo, resetTiers, setTiers } from "./state.ts"
 import { snapshot, addSnapshot, readSnapshot, summary, restore } from "./history.ts"
 import { DEFAULT_TIERS } from "./logic.mjs"
-import { ALLOWED_VIEWER_ID } from "../shared/anilist.ts"
+import { TEST_ACCOUNT, confirmedAccounts } from "../shared/anilist.ts"
 
 // AniList currently allows about 30 a minute, and every score in a request counts as one. Using all
 // 30 still ran into its limit (Seanime then blocks for a minute, deaf to Stop), so leave room.
@@ -23,12 +23,32 @@ export function createController(deps: { al: any, load: () => any[], storage: an
     let spent: any[] = []    // recent AniList use: {at, cost}
     let beforePlace: any = null  // the state "Undo placement" goes back to
 
-    function read(key: string): any {
-        const text = deps.storage.get(key)
+    // The signed-in account this page works on. Each account keeps its own state, snapshots and
+    // last push. dronebat's keep the plain names they had before accounts existed.
+    let acct: any = null
+    const mine = ["state", "lastPush", "snapshots", "pushed", "setupDraft"]
+    function key(name: string): string {
+        return acct && acct.id !== TEST_ACCOUNT.id && mine.indexOf(name) >= 0 ? "a" + acct.id + ":" + name : name
+    }
+    function read(name: string): any {
+        const text = deps.storage.get(key(name))
         return text ? JSON.parse(text) : null
     }
-    function write(key: string, value: any): void {
-        deps.storage.set(key, JSON.stringify(value))
+    function write(name: string, value: any): void {
+        deps.storage.set(key(name), JSON.stringify(value))
+    }
+    function accounts(): any {
+        return confirmedAccounts(deps.storage.get("accounts"))
+    }
+    function confirmed(): boolean {
+        return !!acct && !!accounts()[String(acct.id)]
+    }
+    // The account's first push asks for its name again and keeps a backup first.
+    function firstPush(): boolean {
+        return !!acct && acct.id !== TEST_ACCOUNT.id && !read("pushed")
+    }
+    function accountInfo(): any {
+        return acct ? { id: acct.id, name: acct.name, confirmed: confirmed(), firstPush: confirmed() && firstPush() } : null
     }
     function readState(): any {
         return upgrade(read("state"))
@@ -48,10 +68,12 @@ export function createController(deps: { al: any, load: () => any[], storage: an
     }
     function page(): any {
         const lastView = read("lastView") || "board"
-        if (!state) return { needsImport: true, found: titles.length, lastView: lastView }
+        if (!state) return { needsImport: true, found: titles.length, lastView: lastView, account: accountInfo() }
         const v = view(state, titles)
         v.canUndo = run ? 0 : lastPush().length
         v.lastView = lastView
+        v.account = accountInfo()
+        v.setupDraft = read("setupDraft")
         return v
     }
     // How many titles each tier holds.
@@ -61,8 +83,8 @@ export function createController(deps: { al: any, load: () => any[], storage: an
         return out
     }
     const draftTiers = (tiers: any[]) => tiers.map((t) => ({ id: t.id, name: t.name, min: t.min, holds: [t.id] }))
-    function keep(why: string, asOnAniList: boolean): void {
-        write("snapshots", addSnapshot(read("snapshots") || [], snapshot(state, deps.now(), why, asOnAniList)))
+    function keep(why: string, asOnAniList: boolean, pinned?: boolean): void {
+        write("snapshots", addSnapshot(read("snapshots") || [], snapshot(state, deps.now(), why, asOnAniList, pinned)))
     }
     // The board changed, so an earlier push can no longer be undone from the toolbar.
     function boardChanged(): void {
@@ -158,16 +180,22 @@ export function createController(deps: { al: any, load: () => any[], storage: an
         try {
             use(1)
             userId = al.viewerId()
-            if (userId !== ALLOWED_VIEWER_ID) {
-                return result(false, "Writes are blocked: this is not the throwaway account. Nothing was written.")
+            if (!acct || userId !== acct.id) {
+                return result(false, "The signed-in AniList account is not the one this page was opened for. Reopen the page. Nothing was written.")
+            }
+            if (!confirmed()) {
+                return result(false, "Writes are off for " + acct.name + " until you confirm the account. Nothing was written.")
             }
             fresh = freshFor(userId, changes)
         } catch (e) {
             return result(false, "AniList didn't answer. Nothing was written.")
         }
         if (kind === "push") {
+            // The first push on a new account also keeps a backup that is never pushed out.
+            if (firstPush()) keep("Before first sync (backup, kept)", true, true)
             keep("Before syncing " + changes.length + (changes.length === 1 ? " change" : " changes"), true)
             write("lastPush", [])
+            write("pushed", 1)
         }
         run = { kind: kind, userId: userId, total: changes.length, saved: 0, skipped: [], queue: [], unsaved: 0, stop: false }
         run.queue = check(changes, fresh)
@@ -244,15 +272,27 @@ export function createController(deps: { al: any, load: () => any[], storage: an
             if (run) return { view: page(), warning: "" }
             plan = []
             beforePlace = null
+            let warning = ""
+            // Which account is signed in decides whose data is shown. If AniList can't say, the
+            // account used last is shown and writes stay blocked until it answers.
+            try {
+                use(1)
+                const who = al.viewer()
+                acct = { id: who.id, name: who.name }
+                deps.storage.set("lastAccount", JSON.stringify(acct))
+            } catch (e) {
+                const lastText = deps.storage.get("lastAccount")
+                acct = lastText ? JSON.parse(lastText) : TEST_ACCOUNT
+                warning = "AniList didn't answer. Showing the scores from last time."
+            }
             titles = deps.load()
             state = readState()
-            let warning = ""
-            if (state) {
+            if (state && !warning) {
                 // Seanime silently hands back a saved copy of the collection when AniList is
                 // unreachable, so ask AniList something fresh before trusting it.
                 try {
                     use(1)
-                    const userId = al.viewerId()
+                    const userId = acct.id
                     const ids = changedIds(state, titles)
                     const confirmed: any = {}
                     if (ids.length) {
@@ -292,6 +332,29 @@ export function createController(deps: { al: any, load: () => any[], storage: an
             save()
             boardChanged()
             return result(true, "")
+        },
+
+        // The owner confirms the signed-in account for writing by typing its name. Nothing is written.
+        confirmAccount(typed: string): any {
+            if (run) return busy()
+            let who: any
+            try {
+                who = al.viewer()
+            } catch (e) {
+                return result(false, "AniList didn't answer. Try again.")
+            }
+            if (!acct || who.id !== acct.id) return result(false, "The signed-in account changed. Reopen the page.")
+            if (String(typed || "").trim().toLowerCase() !== String(who.name).toLowerCase()) {
+                return result(false, "That is not the account name. Type " + who.name + " to confirm.")
+            }
+            const all = accounts()
+            all[String(who.id)] = who.name
+            deps.storage.set("accounts", JSON.stringify(all))
+            return result(true, "Writes are on for " + who.name + ". Nothing is written until you sync.")
+        },
+        // Tier Setup edits survive a page reload. Only a draft for this account's board is kept.
+        saveDraft(draft: any): void {
+            if (draft || read("setupDraft")) write("setupDraft", draft || null)
         },
 
         // The last view used, so the page reopens on it.
@@ -348,6 +411,7 @@ export function createController(deps: { al: any, load: () => any[], storage: an
                 out = result(true, "Nothing changed.")
             } else {
                 keep("Before changing tiers", false)
+                write("setupDraft", null)
                 state = next.state
                 save()
                 boardChanged()
@@ -374,7 +438,14 @@ export function createController(deps: { al: any, load: () => any[], storage: an
             }
             return { groups: groups, total: plan.length }
         },
-        confirm: (): any => start("push", plan),
+        // typed: the account name, asked for on an account's first push.
+        confirm(typed?: string): any {
+            if (run) return busy()
+            if (confirmed() && firstPush() && String(typed || "").trim().toLowerCase() !== String(acct.name).toLowerCase()) {
+                return result(false, "Type the account name (" + acct.name + ") to confirm the first sync. Nothing was written.")
+            }
+            return start("push", plan)
+        },
         stop(): void {
             if (run) run.stop = true
         },

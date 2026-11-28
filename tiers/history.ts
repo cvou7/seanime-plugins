@@ -8,13 +8,16 @@ export const KEEP = 30
 
 // asOnAniList: a snapshot taken before a push records what AniList held, so restoring it brings
 // those scores back. Other snapshots record the plugin's own scores, pending ones included.
-export function snapshot(state: any, at: number, why: string, asOnAniList: boolean): any {
+// pinned: never pushed out of the list by newer ones (the backup before a first sync).
+export function snapshot(state: any, at: number, why: string, asOnAniList: boolean, pinned?: boolean): any {
     const scores: any = {}
     Object.keys(state.items).forEach((id) => {
         const item = state.items[id]
         scores[id] = asOnAniList || item.f ? item.s : item.t
     })
-    return { at: at, why: why, tiers: clone(state.tiers || DEFAULT_TIERS), board: clone(state.board), scores: scores }
+    const snap: any = { at: at, why: why, tiers: clone(state.tiers || DEFAULT_TIERS), board: clone(state.board), scores: scores }
+    if (pinned) snap.pinned = true
+    return snap
 }
 
 export function readSnapshot(snap: any): any {
@@ -24,14 +27,16 @@ export function readSnapshot(snap: any): any {
 }
 
 export function addSnapshot(list: any[], snap: any): any[] {
-    return [snap].concat(list).slice(0, KEEP)
+    const all = [snap].concat(list)
+    const pinned = all.filter((s) => s.pinned)
+    return all.filter((s) => s.pinned || all.filter((x) => !x.pinned).indexOf(s) < KEEP).slice(0, KEEP + pinned.length)
 }
 
 export function summary(snap: any): any {
     const s = readSnapshot(snap)
     const tiers = s.tiers.map((t: any) => ({ name: t.name, count: s.board[t.id].length }))
     const ranked = tiers.reduce((n: number, t: any) => n + t.count, 0)
-    return { at: s.at, why: s.why, ranked: ranked, unranked: Object.keys(s.scores).length - ranked, tiers: tiers }
+    return { at: s.at, why: s.why, pinned: !!s.pinned, ranked: ranked, unranked: Object.keys(s.scores).length - ranked, tiers: tiers }
 }
 
 // Puts the tiers and board back as the snapshot had them. Only those change: AniList scores (s) stay, so

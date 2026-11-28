@@ -2,9 +2,19 @@
 // this file into each plugin, and Node tests load it with a fake query function.
 // Scores are raw 0-100.
 
-// The account guard: nothing is written unless the signed-in account is this one (dronebat).
-// Changing it, or removing the check in writeScore, needs the owner's say-so.
+// The account guard: nothing is written unless the signed-in account is one the owner has confirmed.
+// dronebat (the throwaway test account) is always confirmed; any other account is confirmed by the owner
+// in the page, by typing its name (tiers/controller.ts, confirmAccount). The check in writeScores stays.
 export const ALLOWED_VIEWER_ID = 8407567
+export const TEST_ACCOUNT = { id: ALLOWED_VIEWER_ID, name: "dronebat" }
+
+// accounts: the stored text {"<id>": "<name>"} of confirmed accounts. The test account is always in it.
+export function confirmedAccounts(text: string | null | undefined): any {
+    let out: any = {}
+    try { out = text ? JSON.parse(text) : {} } catch (e) { out = {} }
+    out[String(TEST_ACCOUNT.id)] = TEST_ACCOUNT.name
+    return out
+}
 
 // Seanime hands out wrapped Go values that print right but compare wrong.
 export function toPlain(value: any): any {
@@ -13,7 +23,9 @@ export function toPlain(value: any): any {
 
 // query(body, variables) runs one GraphQL request and throws if it fails.
 // refresh() makes Seanime reload its own anime collection.
-export function createAniList(api: { query: (query: string, variables: any) => any, refresh: () => void }) {
+// allowed(): the confirmed accounts, {"<id>": "<name>"}. Asked at every write, so a confirmation counts at once.
+export function createAniList(api: { query: (query: string, variables: any) => any, refresh: () => void },
+    allowed?: () => any) {
     // AniList and Seanime both answer a repeated identical request from a cache. A never-used
     // value forces a real read, and means there is no saved copy to fall back to when offline.
     let counter = 0
@@ -25,14 +37,18 @@ export function createAniList(api: { query: (query: string, variables: any) => a
         return toPlain(api.query(query, variables))
     }
 
+    function viewer(): any {
+        return run("query { Viewer { id name } } # " + Date.now() + "-" + never(), {}).Viewer
+    }
     function viewerId(): number {
-        return run("query { Viewer { id } } # " + Date.now() + "-" + never(), {}).Viewer.id
+        return viewer().id
     }
 
     function guard(): void {
         const id = viewerId()
-        if (id !== ALLOWED_VIEWER_ID) {
-            throw new Error("Writes are blocked: the signed-in account (" + id + ") is not the throwaway account.")
+        const ok = allowed ? allowed() : confirmedAccounts(null)
+        if (!ok[String(id)]) {
+            throw new Error("Writes are blocked: the signed-in account (" + id + ") has not been confirmed for writing.")
         }
     }
 
@@ -50,6 +66,7 @@ export function createAniList(api: { query: (query: string, variables: any) => a
 
     return {
         viewerId: viewerId,
+        viewer: viewer,
 
         // One entry by list entry id, straight from AniList. null = it is no longer on the list.
         // Throws when AniList can't be reached, so "gone" and "unknown" never look the same.

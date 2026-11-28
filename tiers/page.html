@@ -23,6 +23,8 @@ aside h2 { font-size: 13px; margin: 0; padding: 10px; }
 .label { width: 84px; flex: none; padding: 8px; text-align: center; }
 .label b { display: block; font-size: 28px; font-weight: 650; overflow-wrap: anywhere; }
 .label b.long { font-size: 15px; }
+#acctbar { padding: 6px 12px; margin: 0 12px 6px; border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; color: #e0b36a; }
+#acctbar input, #sheet input { background: #17171a; color: #e0e0e3; border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; padding: 5px 8px; font: inherit; }
 #views { display: flex; }
 #views button { border-radius: 0; margin-left: -1px; }
 #views button:first-child { border-radius: 8px 0 0 8px; }
@@ -94,12 +96,13 @@ s { color: #9b9ba4; margin-right: 5px; }
 ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.18); border-radius: 4px; }
 </style></head><body>
 <header>
-  <h1>Tier list</h1><span id="count" class="muted">Loading...</span><span id="waiting"></span><span class="grow"></span>
+  <h1>Tier list</h1><span id="count" class="muted">Loading...</span><span id="acct" class="muted"></span><span id="waiting"></span><span class="grow"></span>
   <span id="views" hidden><button id="vboard">Board</button><button id="vlist">List</button><button id="vplace">Place</button></span>
   <button id="tiers" hidden>Tier Setup</button>
   <button id="undo" hidden></button><button id="history" hidden>History</button><button id="import" hidden>Import scores</button>
   <span id="match" hidden>Scores match AniList</span><button id="sync" class="primary" hidden></button>
 </header>
+<div id="acctbar" hidden><span id="acctmsg"></span> <input id="acctname" placeholder="Type the account name" autocomplete="off"> <button id="acctgo">Allow writes</button></div>
 <div id="page"><div id="board"></div><aside hidden><h2 id="unrankedHead">Unranked</h2><button id="placeAll" hidden></button><div id="unranked" class="grid"></div></aside></div>
 <div id="shade" hidden><div id="sheet"><h2 id="heading"></h2><div id="body"></div><div id="actions"></div></div></div>
 <div id="toast"></div>
@@ -152,6 +155,7 @@ function sheet(title, build, buttons) {
   $("shade").hidden = false;
 }
 function closeSheet() { $("shade").hidden = true; }
+var typed = null;
 function showReview(r) {
   wait(false);
   if (!r.total) return closeSheet();
@@ -163,9 +167,13 @@ function showReview(r) {
       });
     });
     body.appendChild(el("p", "muted", "AniList is read again first. A title changed there is skipped. About 20 scores are saved a minute."));
+    if (last.account && last.account.firstPush) {
+      body.appendChild(el("p", "", "This is the first sync to " + last.account.name + ". A backup of every score is kept first. Type the account name to continue."));
+      typed = el("input"); typed.placeholder = last.account.name; body.appendChild(typed);
+    }
   }, [
     { text: "Keep editing", go: closeSheet },
-    { text: "Apply " + plural(r.total, "score") + " to AniList", primary: true, go: function () { closeSheet(); send("confirm", {}, "AniList"); } }
+    { text: "Apply " + plural(r.total, "score") + " to AniList", primary: true, go: function () { var t = typed ? typed.value : ""; typed = null; closeSheet(); send("confirm", { typed: t }, "AniList"); } }
   ]);
 }
 function showProgress(p) {
@@ -474,15 +482,16 @@ function placeAnswered(r) {
 }
 
 // ---- Tier Setup. Nothing changes until Save.
-var previewSeq = 0, newTiers = 0;
+var previewSeq = 0, newTiers = 0, pendingDraft = null, draftChecked = false;
 function openSetup(m) {
   wait(false);
   if (!m) return;
-  setup = { draft: { reset: false, tiers: m.tiers }, counts: m.counts, from: m, removing: null, error: "", changes: 0 };
+  var kept = pendingDraft; pendingDraft = null;
+  setup = { draft: kept ? { reset: !!kept.reset, tiers: kept.tiers } : { reset: false, tiers: m.tiers }, counts: m.counts, from: m, removing: null, error: "", changes: 0, orig: JSON.stringify(m.tiers) };
   redraw();
   drawSetup();
 }
-function closeSetup() { setup = null; redraw(); }
+function closeSetup() { setup = null; keepDraft(null); redraw(); }
 function titlesIn(t) {
   return t.holds.reduce(function (n, id) { return n + (setup.counts[id] || 0); }, 0);
 }
@@ -491,7 +500,13 @@ function rawStart(text) {
   var n = Number(text) * 10;
   return text.trim() && Math.abs(n - Math.round(n)) < 1e-6 ? Math.round(n) : null;
 }
+var draftTimer = 0;
+function keepDraft(draft) {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(function () { window.webview.send("draft", { draft: draft }); }, 700);
+}
 function preview() {
+  keepDraft(!setup.draft.reset && JSON.stringify(setup.draft.tiers) === setup.orig ? null : setup.draft);
   setup.error = checkTiers(setup.draft.tiers);
   setup.changes = 0;
   setupTexts();
@@ -577,6 +592,7 @@ function tiersAnswered(r) {
 // ---- which screen
 // Switching to Board or List pauses placing; Place resumes it.
 function show(name) {
+  if (setup) keepDraft(null);
   setup = null;
   if (session && session.step === 3) {
     if (name === "place" && tab !== "place") session = newSession("all", null);
@@ -590,6 +606,11 @@ function redraw() {
   var v = last, box = $("board"), side = document.querySelector("aside");
   if (!v) return;
   var where = setup ? "setup" : tab, top = where === shown ? box.scrollTop : 0, sideTop = $("unranked").scrollTop;
+  var a = v.account;
+  $("acct").textContent = a ? (a.confirmed ? "· writes to " + a.name : "· " + a.name + " · read only") : "";
+  $("acctbar").hidden = !a || a.confirmed;
+  if (a && !a.confirmed) $("acctmsg").textContent = "Signed in as " + a.name + ". Writes are off for this account; you can look and arrange, nothing reaches AniList.";
+  $("sync").disabled = !!a && !a.confirmed;
   $("page").classList.toggle("first", !!v.needsImport);
   $("import").hidden = $("history").hidden = $("views").hidden = $("tiers").hidden = !!v.needsImport;
   $("sync").hidden = !v.pending;
@@ -629,6 +650,11 @@ function redraw() {
 function render(message) {
   last = message.view;
   if (!loaded) tab = last.lastView || "board";
+  // A page reload (a second browser opening Seanime does it) must not lose Tier Setup edits.
+  if (!draftChecked) {
+    draftChecked = true;
+    if (last.setupDraft && !last.needsImport) { pendingDraft = last.setupDraft; send("setup", {}); }
+  }
   loaded = true;
   if (message.warning) toast({ ok: false, message: message.warning });
   redraw();
@@ -637,6 +663,7 @@ $("vboard").onclick = function () { show("board"); };
 $("vlist").onclick = function () { show("list"); };
 $("vplace").onclick = function () { show("place"); };
 $("placeAll").onclick = function () { if (!busy) placeEvery(); };
+$("acctgo").onclick = function () { if (!busy) send("confirmAccount", { typed: $("acctname").value }, "AniList"); $("acctname").value = ""; };
 $("tiers").onclick = function () { if (!busy && !setup) send("setup", {}); };
 
 // While later drops are still on their way, an older view would put titles back for a moment.

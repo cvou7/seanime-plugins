@@ -24,7 +24,7 @@ function init() {
         const al = createAniList({
             query: (query: string, variables: any) => $anilist.customQuery({ query: query, variables: variables }, $database.anilist.getToken()),
             refresh: () => { $anilist.refreshAnimeCollection() },
-        })
+        }, () => confirmedAccounts($storage.get("accounts") as any))
 
         const controller = createController({
             al: al,
@@ -157,7 +157,9 @@ function init() {
             webview.channel.send("preview", out)
         })
         webview.channel.on("review", () => webview.channel.send("review", controller.review()))
-        webview.channel.on("confirm", () => push(() => controller.confirm()))
+        webview.channel.on("confirm", (p: any) => push(() => controller.confirm(toPlain(p).typed)))
+        webview.channel.on("confirmAccount", (p: any) => answer("account", () => controller.confirmAccount(toPlain(p).typed)))
+        webview.channel.on("draft", (p: any) => { try { controller.saveDraft(toPlain(p).draft) } catch (e) { } })
         webview.channel.on("undoPush", () => push(() => controller.undoPush()))
         webview.channel.on("stop", () => controller.stop())
         webview.channel.on("history", () => webview.channel.send("history", controller.history()))
