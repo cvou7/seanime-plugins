@@ -38,6 +38,16 @@ export function createAniList(api: { query: (query: string, variables: any) => a
 
     const FIELDS = "id mediaId userId status score(format: POINT_100)"
 
+    function writeScores(changes: any[]): any {
+        guard()
+        const body = changes.map((c, i) => "a" + i + ": SaveMediaListEntry(id: " + Math.floor(c.id) + ", scoreRaw: " +
+            Math.floor(c.score) + ") { id score(format: POINT_100) }").join(" ")
+        const data = run("mutation { " + body + " }", {})
+        const out: any = {}
+        changes.forEach((c, i) => { if (data["a" + i]) out[data["a" + i].id] = data["a" + i].score })
+        return out
+    }
+
     return {
         viewerId: viewerId,
 
@@ -63,12 +73,13 @@ export function createAniList(api: { query: (query: string, variables: any) => a
             return out
         },
 
-        // Writes the score and nothing else, by list entry id: with mediaId, AniList would create a
-        // new entry for a title removed since it was read. Returns the score AniList now holds.
+        // Writes scores and nothing else, by list entry id: with mediaId, AniList would create a new
+        // entry for a title removed since it was read. Many go in one request. changes: [{id, score}].
+        // Returns {entryId: score AniList now holds}.
+        writeScores: writeScores,
+
         writeScore(entryId: number, scoreRaw: number): number {
-            guard()
-            return run("mutation ($id: Int, $s: Int) { SaveMediaListEntry(id: $id, scoreRaw: $s) { id score(format: POINT_100) } }",
-                { id: entryId, s: scoreRaw }).SaveMediaListEntry.score
+            return writeScores([{ id: entryId, score: scoreRaw }])[entryId]
         },
 
         refresh(): void {

@@ -6,6 +6,7 @@ function init() {
         //@include shared/anilist.ts
         //@include tiers/model.ts
         //@include tiers/state.ts
+        //@include tiers/history.ts
         //@include tiers/controller.ts
 
         const webview = ctx.newWebview({
@@ -49,22 +50,66 @@ function init() {
             webview.channel.send("view", { view: controller.view(), warning: warning || "" })
         }
 
+        function failure(err: any) {
+            console.error("[tier-list]", String(err))
+            return { ok: false, message: "Something went wrong: " + String(err) }
+        }
+
         // Runs one action, then always answers, so the page never stays "busy".
         function act(action: () => any) {
             let outcome: any
             try {
                 outcome = action()
             } catch (err: any) {
-                console.error("[tier-list]", String(err))
-                outcome = { ok: false, message: "Something went wrong: " + String(err), undo: false }
+                outcome = failure(err)
             }
             try { send() } catch (e) { }
             webview.channel.send("result", outcome)
         }
 
+        // A push is worked one batch at a time, with a timer in between, so that Stop and the
+        // page are heard while it runs. It carries on if the page is closed.
+        function report(progress: any) {
+            webview.channel.send("progress", progress)
+            if (progress.running) {
+                ctx.setTimeout(() => {
+                    let next: any
+                    try {
+                        next = controller.step()
+                    } catch (err: any) {
+                        next = failure(err)
+                        next.running = false
+                    }
+                    if (!next.none) report(next)
+                }, progress.wait || 200)
+            } else {
+                try { send() } catch (e) { }
+            }
+        }
+
+        function push(begin: () => any) {
+            try {
+                const started = begin()
+                // Refused before anything began: say why.
+                if (started.running === undefined) {
+                    send()
+                    return webview.channel.send("result", started)
+                }
+                send()
+                report(started)
+            } catch (err: any) {
+                act(() => failure(err))
+            }
+        }
+
         webview.channel.on("ready", () => {
             try {
                 // The page repeats "ready" while it waits; those repeats must not reload everything.
+                const running = controller.running()
+                if (running) {
+                    send()
+                    return webview.channel.send("progress", running)
+                }
                 if (Date.now() - openedAt < 5000) return send()
                 const opened = controller.open()
                 openedAt = Date.now()
@@ -75,8 +120,13 @@ function init() {
             }
         })
         webview.channel.on("import", () => act(() => controller.importScores()))
-        webview.channel.on("drop", (p: any) => act(() => controller.drop(p.id, p.tier, p.beforeId, p.shown, () => send())))
-        webview.channel.on("undo", () => act(() => controller.undo()))
+        webview.channel.on("drop", (p: any) => act(() => controller.drop(p.id, p.tier, p.beforeId)))
+        webview.channel.on("review", () => webview.channel.send("review", controller.review()))
+        webview.channel.on("confirm", () => push(() => controller.confirm()))
+        webview.channel.on("undoPush", () => push(() => controller.undoPush()))
+        webview.channel.on("stop", () => controller.stop())
+        webview.channel.on("history", () => webview.channel.send("history", controller.history()))
+        webview.channel.on("restore", (p: any) => act(() => controller.restoreSnapshot(p.at)))
 
         webview.setContent(() => "@@PAGE@@")
     })

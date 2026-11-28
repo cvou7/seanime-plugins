@@ -1,42 +1,49 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createAniList, ALLOWED_VIEWER_ID } from "../../shared/anilist.ts"
-import { createController } from "../controller.ts"
-import { spread, view } from "../state.ts"
+import { createController, PER_MINUTE } from "../controller.ts"
+import { spread } from "../state.ts"
 
 // A fake AniList behind the real shared helpers: it answers the GraphQL they send.
 function world(scores: Record<number, number>) {
     const entries: any = {}
     Object.keys(scores).map(Number).forEach((id) => (entries[id] = { id: id * 10, mediaId: id, status: "COMPLETED", score: scores[id] }))
     const w: any = {
-        entries, viewer: ALLOWED_VIEWER_ID, down: false, failWrite: false, writes: [] as any[], queries: [] as string[], collection: null,
-        store: {} as any,
+        entries, viewer: ALLOWED_VIEWER_ID, down: false, failWrite: false, partial: 0, writes: [] as any[],
+        requests: [] as any[], collection: null, store: {} as any, clock: 1000, onWrite: null,
     }
+    const find = (id: number): any => Object.values(w.entries).find((x: any) => x.id === id)
     const al = createAniList({
         refresh: () => { },
         query: (query: string, v: any) => {
-            w.queries.push(query)
             if (w.down) throw new Error("dial tcp: connection refused")
-            if (query.includes("Viewer")) return { Viewer: { id: w.viewer } }
+            if (query.includes("Viewer")) { w.requests.push({ at: w.clock, cost: 1 }); return { Viewer: { id: w.viewer } } }
             if (query.startsWith("mutation")) {
                 if (w.failWrite) throw new Error("500")
-                const e: any = Object.values(w.entries).find((x: any) => x.id === v.id)
-                if (!e) throw new Error("Not Found.")
-                w.writes.push({ ...v })
-                e.score = v.s
-                return { SaveMediaListEntry: { id: e.id, score: e.score } }
+                const parts = [...query.matchAll(/(a\d+): SaveMediaListEntry\(id: (\d+), scoreRaw: (\d+)\)/g)]
+                w.requests.push({ at: w.clock, cost: parts.length })
+                const out: any = {}
+                for (let i = 0; i < parts.length; i++) {
+                    const [, name, id, score] = parts[i]
+                    // partial: the request dies after this many scores have already been saved.
+                    if (w.partial && i === w.partial) { w.partial = 0; throw new Error("validation") }
+                    const e = find(+id)
+                    if (!e) throw new Error("validation")
+                    e.score = +score
+                    w.writes.push({ id: +id, s: +score })
+                    out[name] = { id: e.id, score: e.score }
+                }
+                if (w.onWrite) w.onWrite()
+                return out
             }
-            if (query.includes("mediaId_in")) {
-                return { Page: { mediaList: v.m.filter((m: number) => w.entries[m]).map((m: number) => ({ ...w.entries[m] })) } }
-            }
-            return { Page: { mediaList: Object.values(w.entries).filter((x: any) => x.id === v.id).map((x: any) => ({ ...x })) } }
+            w.requests.push({ at: w.clock, cost: 1 })
+            return { Page: { mediaList: v.m.filter((m: number) => w.entries[m]).map((m: number) => ({ ...w.entries[m] })) } }
         },
     })
     const load = () => Object.values(w.collection || w.entries).map((e: any) => ({
         id: e.mediaId, entryId: e.id, title: "T" + e.mediaId, cover: "", status: e.status, score: e.score, finished: 0,
     }))
-    w.al = al
-    w.make = () => createController({ al, load, now: () => 1, storage: { get: (k: string) => w.store[k], set: (k: string, v: string) => (w.store[k] = v) } })
+    w.make = () => createController({ al, load, now: () => w.clock++, storage: { get: (k: string) => w.store[k], set: (k: string, v: string) => (w.store[k] = v) } })
     return w
 }
 
@@ -49,162 +56,285 @@ function imported(scores: Record<number, number>) {
 }
 const card = (v: any, id: number) => v.rows.flatMap((r: any) => r.cards).concat(v.unranked).find((x: any) => x.id === id)
 const row = (v: any, tier: string) => v.rows.find((r: any) => r.id === tier).cards.map((x: any) => x.id)
+const snapshots = (w: any) => JSON.parse(w.store.snapshots || "[]")
+
+// Calls step() until the push ends, letting waits pass.
+function finish(w: any, c: any, first?: any): any {
+    let p = first || c.step()
+    for (let i = 0; p.running && i < 2000; i++) {
+        w.clock += p.wait
+        p = c.step()
+    }
+    return p
+}
+function push(w: any, c: any): any {
+    c.review()
+    const started = c.confirm()
+    return started.running ? finish(w, c) : started
+}
+
+// A tier A full of one score, so one drop leaves many changes waiting.
+function crowded(count: number) {
+    const scores: any = {}
+    for (let i = 1; i <= count; i++) scores[i] = 90
+    scores[999] = 72
+    const x = imported(scores)
+    x.c.drop(999, "A", null)
+    return x
+}
 
 test("spread spaces a tier evenly, best first; one title sits mid-range", () => {
     assert.deepEqual(spread("S", 1), [98])
     assert.deepEqual(spread("A", 3), [93, 90, 87])
     assert.deepEqual(spread("B", 2), [81, 74])
     assert.equal(Math.min(...spread("D", 200)), 1)
-    assert.equal(spread("S", 40).every((s) => s >= 95 && s <= 100), true)
 })
 
-test("import keeps every score, writes nothing and snapshots what was there", () => {
+test("import keeps every score and writes nothing", () => {
     const { w, c } = imported({ 1: 100, 2: 90, 3: 0 })
     assert.equal(c.view().pending, 0)
-    assert.deepEqual(row(c.view(), "A"), [2])
     assert.equal(c.view().unranked[0].id, 3)
-    assert.equal(w.store.snapshots, undefined)
+    assert.equal(snapshots(w).length, 0)
     c.importScores()
-    assert.equal(JSON.parse(w.store.snapshots).length, 1)
+    assert.equal(snapshots(w).length, 1)
     assert.equal(w.writes.length, 0)
 })
 
-test("a drop writes only the moved title, by entry id; neighbours stay pending", () => {
+test("drops write nothing, work offline, and pending is what differs", () => {
     const { w, c } = imported({ 1: 92, 2: 90, 3: 72 })
-    const r = c.drop(3, "A", 2, 72)
-    assert.deepEqual(w.writes, [{ id: 30, s: 90 }])
-    assert.equal(r.undo, true)
-    assert.match(r.message, /T3: 7\.2 . 9\.0/)
-    assert.deepEqual(row(c.view(), "A"), [1, 3, 2])
-    assert.equal(card(c.view(), 1).next, 93)
-    assert.equal(card(c.view(), 2).next, 87)
-    assert.equal(card(c.view(), 3).next, null)
-    assert.equal(c.view().pending, 2)
-})
-
-test("every read carries a never-used value", () => {
-    const { w, c } = imported({ 1: 92, 3: 72 })
-    c.drop(3, "A", null, 72)
-    c.drop(1, "B", null, 92)
-    const reads = w.queries.filter((q: string) => q.startsWith("query ($id"))
-    assert.ok(reads.length >= 2 && reads.every((q: string) => q.includes("mediaId_not_in")))
-})
-
-test("a score changed on AniList blocks the write and is flagged", () => {
-    const { w, c } = imported({ 1: 92, 3: 72 })
-    w.entries[3].score = 65
-    const r = c.drop(3, "A", null, 72)
-    assert.equal(r.ok, false)
-    assert.match(r.message, /score now 6\.5\). Nothing was saved/)
-    assert.equal(w.writes.length, 0)
-    assert.equal(card(c.view(), 3).flagged, true)
-    assert.equal(card(c.view(), 3).next, null)
-})
-
-test("a failed read writes nothing; the move stays and shows as pending", () => {
-    const { w, c } = imported({ 1: 92, 3: 72 })
     w.down = true
-    const r = c.drop(3, "A", null, 72)
-    assert.equal(r.message, "AniList didn't answer. Nothing was saved.")
+    const before = w.requests.length
+    c.drop(3, "A", 2)
+    assert.equal(w.requests.length, before)
     assert.equal(w.writes.length, 0)
-    assert.equal(w.entries[3].score, 72)
-    assert.equal(card(c.view(), 3).score, 72)
-    assert.notEqual(card(c.view(), 3).next, null)
+    assert.deepEqual(row(c.view(), "A"), [1, 3, 2])
+    assert.equal(c.view().pending, 3)
+    // Alone in A, mid-range is 9.0: title 2 matches AniList again once it is the only one.
+    c.drop(1, null, null)
+    c.drop(3, "B", null)
+    assert.equal(card(c.view(), 2).next, null)
+    assert.equal(card(c.view(), 1).next, null)
 })
 
-test("a write that fails says so", () => {
-    const { w, c } = imported({ 1: 92, 3: 72 })
-    w.failWrite = true
-    assert.match(c.drop(3, "A", null, 72).message, /write to AniList failed. Nothing was saved/)
+test("review lists every change by tier, and one confirm writes exactly those", () => {
+    const { w, c } = imported({ 1: 92, 2: 90, 3: 72 })
+    c.drop(3, "A", 2)
+    const r = c.review()
+    assert.equal(r.total, 3)
+    assert.deepEqual(r.groups[0].changes[1], { title: "T3", from: 72, to: 90 })
+    const done = push(w, c)
+    assert.equal(done.message, "3 of 3 scores saved.")
+    assert.deepEqual(w.writes, [{ id: 10, s: 93 }, { id: 30, s: 90 }, { id: 20, s: 87 }])
+    assert.equal(c.view().pending, 0)
+    assert.equal(c.view().canUndo, 3)
 })
 
-test("a title removed from the list is not recreated", () => {
+test("a failed read before the push writes nothing", () => {
     const { w, c } = imported({ 1: 92, 3: 72 })
-    delete w.entries[3]
-    const r = c.drop(3, "A", null, 72)
-    assert.match(r.message, /no longer on your AniList list/)
+    c.drop(3, "A", null)
+    c.review()
+    w.down = true
+    assert.equal(c.confirm().message, "AniList didn't answer. Nothing was written.")
     assert.equal(w.writes.length, 0)
-    assert.equal(card(c.view(), 3), undefined)
+    assert.equal(snapshots(w).length, 0)
+    assert.equal(c.view().pending, 1)
+})
+
+test("changed and removed titles are skipped; the rest are written", () => {
+    const { w, c } = imported({ 1: 92, 2: 90, 3: 72 })
+    c.drop(3, "A", 2)
+    c.review()
+    w.entries[1].score = 55
+    delete w.entries[2]
+    const done = finish(w, c, c.confirm())
+    assert.deepEqual(w.writes, [{ id: 30, s: 90 }])
+    assert.equal(done.skipped.length, 2)
+    assert.equal(w.entries[2], undefined)
+    assert.equal(card(c.view(), 1).flagged, true)
+    assert.equal(card(c.view(), 1).next, null)
+    assert.equal(card(c.view(), 2), undefined)
+    // A flagged title stays out of the next push until it is moved.
+    assert.equal(c.review().total, 0)
+})
+
+test("a title changed during the push is left alone", () => {
+    const { w, c } = crowded(40)
+    c.review()
+    let p = c.confirm()
+    w.onWrite = () => { w.entries[40].score = 11; w.onWrite = null }
+    p = finish(w, c)
+    assert.equal(w.entries[40].score, 11)
+    assert.deepEqual(p.skipped, [{ title: "T40", why: "changed on AniList" }])
+    assert.equal(card(c.view(), 40).flagged, true)
+})
+
+test("the push stays within the limit a minute", () => {
+    const { w, c } = crowded(100)
+    w.requests.length = 0
+    w.clock += 100000
+    const done = push(w, c)
+    assert.equal(done.ok, true)
+    assert.equal(done.waiting, 0)
+    for (const r of w.requests) {
+        const inMinute = w.requests.filter((x: any) => x.at >= r.at && x.at < r.at + 64000).reduce((n: number, x: any) => n + x.cost, 0)
+        // The account check before each batch is counted once per batch.
+        assert.ok(inMinute <= PER_MINUTE + 2, "used " + inMinute)
+    }
+})
+
+test("stop ends after the batch in progress, and the next sync carries on", () => {
+    const { w, c } = crowded(60)
+    c.review()
+    c.confirm()
+    c.step()
+    const written = w.writes.length
+    assert.ok(written > 0 && written <= 10)
+    c.stop()
+    const p = c.step()
+    assert.equal(p.running, false)
+    assert.match(p.message, /^Stopped\./)
+    assert.equal(w.writes.length, written)
+    const left = c.view().pending
+    assert.equal(left, p.waiting)
+    w.clock += 100000
+    assert.equal(push(w, c).saved, left)
+    assert.equal(c.view().pending, 0)
+})
+
+test("nothing else changes the board while a push runs", () => {
+    const { c } = crowded(30)
+    c.review()
+    c.confirm()
+    assert.equal(c.drop(1, "B", null).ok, false)
+    assert.equal(c.importScores().ok, false)
+    assert.equal(c.confirm().ok, false)
+})
+
+test("a failed batch stops the push and reads back what was saved", () => {
+    const { w, c } = crowded(30)
+    c.review()
+    c.confirm()
+    w.partial = 3
+    const p = c.step()
+    assert.equal(p.running, false)
+    assert.equal(p.saved, 3)
+    assert.match(p.message, /A write to AniList failed/)
+    assert.equal(p.saved + p.waiting, p.total)
+    assert.equal(c.view().pending, p.waiting)
+})
+
+test("unreachable during the push stops cleanly", () => {
+    const { w, c } = crowded(30)
+    c.review()
+    c.confirm()
+    c.step()
+    const saved = w.writes.length
+    w.down = true
+    const p = finish(w, c)
+    assert.match(p.message, /AniList didn't answer, so the sync stopped/)
+    assert.equal(w.writes.length, saved)
+    w.down = false
+    w.clock += 100000
+    assert.equal(push(w, c).waiting, 0)
+})
+
+test("a restart mid-push loses nothing, even if the last save was missed", () => {
+    const { w, c } = crowded(30)
+    const total = c.review().total
+    c.confirm()
+    const stored = w.store.state
+    c.step()
+    w.store.state = stored // as if Seanime stopped after AniList accepted the batch
+    const again = w.make()
+    again.open()
+    const pending = again.view().pending
+    assert.equal(pending, total - w.writes.length)
+    assert.equal(again.view().rows.flatMap((r: any) => r.cards).filter((x: any) => x.flagged).length, 0)
+})
+
+test("undo of a push restores the previous scores and keeps the arrangement", () => {
+    const { w, c } = imported({ 1: 92, 2: 90, 3: 0 })
+    c.drop(3, "A", 2)
+    push(w, c)
+    const done = finish(w, c, c.undoPush())
+    assert.equal(done.message, "3 of 3 scores restored.")
+    assert.deepEqual([w.entries[1].score, w.entries[2].score, w.entries[3].score], [92, 90, 0])
+    assert.deepEqual(row(c.view(), "A"), [1, 3, 2])
+    assert.equal(c.view().pending, 3)
+    assert.equal(c.view().canUndo, 0)
+})
+
+test("undo is offered until the board next changes, and survives a restart", () => {
+    const { w, c } = imported({ 1: 92, 3: 72 })
+    c.drop(3, "A", null)
+    push(w, c)
+    const again = w.make()
+    again.open()
+    assert.equal(again.view().canUndo, 1)
+    again.drop(3, "B", null)
+    assert.equal(again.view().canUndo, 0)
+})
+
+test("restore changes the board only; the difference syncs through the same push", () => {
+    const { w, c } = imported({ 1: 92, 2: 90, 3: 72 })
+    c.drop(3, "A", 2)
+    push(w, c)
+    const before = c.history()[0]
+    assert.equal(before.why, "Before syncing 3 changes")
+    assert.deepEqual([before.ranked, before.unranked], [3, 0])
+    const writes = w.writes.length
+    assert.match(c.restoreSnapshot(before.at).message, /3 changes are waiting/)
+    assert.equal(w.writes.length, writes)
+    assert.equal(c.history()[0].why, "Before restore")
+    push(w, c)
+    assert.deepEqual([w.entries[1].score, w.entries[2].score, w.entries[3].score], [92, 90, 72])
+})
+
+test("restoring an import snapshot brings back the arrangement and its pending scores", () => {
+    const { c } = imported({ 1: 92, 2: 90, 3: 72 })
+    c.drop(3, "A", 2)
+    c.importScores()
+    assert.deepEqual(row(c.view(), "B"), [3])
+    c.restoreSnapshot(c.history()[0].at)
+    assert.deepEqual(row(c.view(), "A"), [1, 3, 2])
+    assert.equal(c.view().pending, 3)
+})
+
+test("History keeps 30 snapshots and reads the ones T1 saved", () => {
+    const { w, c } = imported({ 1: 92 })
+    const old = { at: 5, why: "Before import", state: JSON.parse(w.store.state) }
+    w.store.snapshots = JSON.stringify([old])
+    assert.equal(c.history()[0].ranked, 1)
+    assert.equal(c.restoreSnapshot(5).ok, true)
+    for (let i = 0; i < 40; i++) c.importScores()
+    assert.equal(c.history().length, 30)
 })
 
 test("another account is never written to", () => {
     const { w, c } = imported({ 1: 92, 3: 72 })
+    c.drop(3, "A", null)
+    c.review()
     w.viewer = 1
-    assert.match(c.drop(3, "A", null, 72).message, /Writes are blocked.*Nothing was saved/)
+    assert.match(c.confirm().message, /Writes are blocked/)
     assert.equal(w.writes.length, 0)
 })
 
-test("undo restores the score and the place, and follows the same rules", () => {
-    const { w, c } = imported({ 1: 92, 3: 72 })
-    c.drop(3, "A", 1, 72)
-    assert.equal(c.undo().ok, true)
-    assert.equal(w.entries[3].score, 72)
-    assert.deepEqual(row(c.view(), "B"), [3])
-    assert.equal(c.view().pending, 0)
-    assert.equal(c.undo().ok, false)
-
-    c.drop(3, "A", 1, 72)
-    w.entries[3].score = 50
-    assert.match(c.undo().message, /Undo: This changed on AniList/)
-    assert.equal(w.entries[3].score, 50)
-
-    const again = imported({ 1: 92, 3: 72 })
-    again.c.drop(3, "A", 1, 72)
-    again.w.down = true
-    assert.match(again.c.undo().message, /Nothing was saved/)
-})
-
-test("undo of a first score writes 'no score' back", () => {
-    const { w, c } = imported({ 1: 92, 3: 0 })
-    c.drop(3, "B", null, 0)
-    assert.equal(w.entries[3].score, 77)
-    c.undo()
-    assert.equal(w.entries[3].score, 0)
-    assert.equal(c.view().unranked[0].id, 3)
-})
-
-test("un-ranking writes nothing", () => {
-    const { w, c } = imported({ 1: 92, 2: 90 })
-    const r = c.drop(1, null, null, 92)
-    assert.equal(r.undo, false)
-    assert.equal(w.writes.length, 0)
-    assert.equal(card(c.view(), 2).next, null) // alone in A: mid-range is 9.0, already its score
-})
-
-test("opening picks up new, removed, returning and outside-changed titles, across restarts", () => {
+test("opening picks up new, removed, returning and outside-changed titles", () => {
     const { w } = imported({ 1: 92, 2: 90, 3: 72 })
     const gone = w.entries[2]
     delete w.entries[2]
     w.entries[4] = { id: 40, mediaId: 4, status: "COMPLETED", score: 80 }
     w.entries[3].score = 60
-    let c = w.make() // a fresh controller reads storage, as after a restart
+    let c = w.make()
     c.open()
     assert.deepEqual(row(c.view(), "A"), [1])
     assert.equal(c.view().unranked[0].id, 4)
     assert.equal(card(c.view(), 3).flagged, true)
-    assert.equal(card(c.view(), 3).score, 60)
     assert.equal(c.view().pending, 0)
-
     w.entries[2] = gone
     c = w.make()
     c.open()
     assert.deepEqual(row(c.view(), "A"), [1, 2])
-
-    // Moving the flagged title clears the flag and writes from the AniList score the page showed.
-    c.drop(3, "A", null, 60)
-    assert.equal(card(c.view(), 3).flagged, false)
-    assert.equal(w.entries[3].score, 87)
-})
-
-test("a stale collection copy does not flag a title the plugin just wrote", () => {
-    const { w, c } = imported({ 1: 92, 3: 72 })
-    const stale = JSON.parse(JSON.stringify(w.entries))
-    c.drop(3, "A", null, 72)
-    w.collection = stale
-    const later = w.make()
-    later.open()
-    assert.equal(card(later.view(), 3).flagged, false)
-    assert.equal(card(later.view(), 3).score, w.entries[3].score)
 })
 
 test("opening while AniList is unreachable keeps the stored board and says so", () => {

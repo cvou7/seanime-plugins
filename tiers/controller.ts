@@ -1,6 +1,16 @@
-// The rules for opening, importing, dropping and undoing. Everything outside is passed in, so Node
-// tests run it with a fake AniList. Inlined after state.ts.
-import { clone, drop, importState, changedIds, reconcile, noteOutside, putAway, tierOf, view } from "./state.ts"
+// The rules for opening, importing, dropping, pushing, undoing and restoring. Everything outside is
+// passed in, so Node tests run it with a fake AniList. Inlined after state.ts and history.ts.
+// Only a push (or the Undo of one) writes to AniList.
+import { drop, importState, changedIds, reconcile, noteOutside, putAway, view } from "./state.ts"
+import { snapshot, addSnapshot, readSnapshot, summary, restore } from "./history.ts"
+import { TIERS } from "./model.ts"
+import { ALLOWED_VIEWER_ID } from "../shared/anilist.ts"
+
+// AniList currently allows about 30 a minute, and every score in a request counts as one. Using all
+// 30 still ran into its limit (Seanime then blocks for a minute, deaf to Stop), so leave room.
+export const PER_MINUTE = 24
+export const BATCH = 10
+const WINDOW = 65000
 
 // al: shared/anilist.ts. load(): rankable titles from Seanime's collection.
 // storage: get(key) -> string or undefined, set(key, string).
@@ -8,78 +18,215 @@ export function createController(deps: { al: any, load: () => any[], storage: an
     const al = deps.al
     let state: any = null
     let titles: any[] = []
-    let undoable: any = null
+    let plan: any[] = []     // what the review on screen showed
+    let run: any = null      // the push in progress
+    let spent: any[] = []    // recent AniList use: {at, cost}
 
     function read(key: string): any {
         const text = deps.storage.get(key)
         return text ? JSON.parse(text) : null
     }
-    function save(): void {
-        deps.storage.set("state", JSON.stringify(state))
+    function write(key: string, value: any): void {
+        deps.storage.set(key, JSON.stringify(value))
     }
-    function show(score: number): string {
-        return score ? (score / 10).toFixed(1) : "no score"
+    function save(): void {
+        write("state", state)
+    }
+    function lastPush(): any[] {
+        return read("lastPush") || []
     }
     function titleOf(id: number): string {
         const t = titles.filter((x) => x.id === id)[0]
         return t ? t.title : String(id)
     }
+    function result(ok: boolean, message: string): any {
+        return { ok: ok, message: message }
+    }
     function page(): any {
-        return state ? view(state, titles) : { needsImport: true, found: titles.length }
+        if (!state) return { needsImport: true, found: titles.length }
+        const v = view(state, titles)
+        v.canUndo = run ? 0 : lastPush().length
+        return v
     }
-    function refresh(): void {
-        // If this fails, Seanime's own pages catch up on its next refresh.
-        try { al.refresh() } catch (e) { }
+    function keep(why: string, asOnAniList: boolean): void {
+        write("snapshots", addSnapshot(read("snapshots") || [], snapshot(state, deps.now(), why, asOnAniList)))
     }
-    function result(ok: boolean, message: string, canUndo?: boolean): any {
-        return { ok: ok, message: message, undo: !!canUndo }
+    // The board changed, so an earlier push can no longer be undone from the toolbar.
+    function boardChanged(): void {
+        plan = []
+        write("lastPush", [])
+    }
+    const busy = () => result(false, "A sync is running. Wait for it to finish or stop it.")
+
+    // ------------------------------------------------------------ rate limit
+
+    function use(cost: number): void {
+        spent.push({ at: deps.now(), cost: cost })
+    }
+    function used(): number {
+        spent = spent.filter((x) => x.at > deps.now() - WINDOW)
+        return spent.reduce((n, x) => n + x.cost, 0)
     }
 
-    // Fresh read, then write only if AniList still holds what the page showed.
-    function write(id: number, entryId: number, expected: number, next: number): any {
+    // ------------------------------------------------------------ push
+
+    // Fresh entries for these changes, straight from AniList. Throws if it can't be reached.
+    function freshFor(userId: number, changes: any[]): any {
+        use(Math.ceil(changes.length / 50))
+        return al.readEntries(userId, changes.map((c) => c.id))
+    }
+
+    // Splits changes into those still safe to write and the rest, recording why.
+    function check(changes: any[], fresh: any): any[] {
+        return changes.filter((c) => {
+            const e = fresh[c.id]
+            if (!e || (e.status !== "COMPLETED" && e.status !== "DROPPED")) {
+                run.skipped.push({ title: titleOf(c.id), why: "no longer on your list as Completed or Dropped" })
+                if (state.items[c.id]) putAway(state, c.id)
+                return false
+            }
+            state.items[c.id].e = e.id
+            if (e.score === c.to) {
+                saved(c)
+                return false
+            }
+            if (e.score !== c.from) {
+                noteOutside(state.items[c.id], e.score)
+                run.skipped.push({ title: titleOf(c.id), why: "changed on AniList" })
+                return false
+            }
+            return true
+        })
+    }
+
+    function saved(c: any): void {
+        const item = state.items[c.id]
+        item.s = c.to
+        item.f = 0
+        run.saved++
+        if (run.kind === "push") write("lastPush", lastPush().concat([c]))
+        else write("lastPush", lastPush().filter((x) => x.id !== c.id))
+    }
+
+    function progress(extra?: any): any {
+        const out: any = {
+            running: !!run, kind: run.kind, total: run.total, saved: run.saved, skipped: run.skipped,
+            waiting: run.queue.length + run.unsaved, stopping: run.stop, wait: 0, message: "", ok: true,
+        }
+        Object.keys(extra || {}).forEach((k) => (out[k] = extra[k]))
+        return out
+    }
+
+    function finish(how: string, message?: string): any {
+        const done = progress()
+        done.running = false
+        done.ok = how === "done"
+        const verb = run.kind === "undo" ? "restored" : "saved"
+        let text = done.saved + " of " + done.total + " scores " + verb + "."
+        if (how === "stopped") text = "Stopped. " + text
+        if (message) text = message + " " + text
+        if (done.skipped.length) text += " " + done.skipped.length + " skipped."
+        if (done.waiting) text += " " + done.waiting + " still waiting."
+        done.message = text
+        run = null
+        // If this fails, Seanime's own pages catch up on its next refresh.
+        if (done.saved) { try { al.refresh() } catch (e) { } }
+        return done
+    }
+
+    function start(kind: string, changes: any[]): any {
+        if (run) return busy()
+        if (!changes.length) return result(false, "There is nothing to " + (kind === "undo" ? "undo." : "sync."))
+        let userId = 0
         let fresh: any
         try {
-            fresh = al.readEntry(entryId)
+            use(1)
+            userId = al.viewerId()
+            if (userId !== ALLOWED_VIEWER_ID) {
+                return result(false, "Writes are blocked: this is not the throwaway account. Nothing was written.")
+            }
+            fresh = freshFor(userId, changes)
         } catch (e) {
-            return { kind: "unreadable", message: "AniList didn't answer. Nothing was saved." }
+            return result(false, "AniList didn't answer. Nothing was written.")
         }
-        if (!fresh) {
-            return { kind: "gone", message: titleOf(id) + " is no longer on your AniList list. Nothing was saved." }
+        if (kind === "push") {
+            keep("Before syncing " + changes.length + (changes.length === 1 ? " change" : " changes"), true)
+            write("lastPush", [])
         }
-        if (fresh.score !== expected) {
-            return { kind: "changed", score: fresh.score, message: "This changed on AniList (score now " + show(fresh.score) + "). Nothing was saved." }
-        }
-        let problem = ""
-        try {
-            if (al.writeScore(entryId, next) === next) return { kind: "saved" }
-            problem = "AniList did not keep the new score."
-        } catch (e: any) {
-            const text = String((e && e.message) || e)
-            problem = text.indexOf("Writes are blocked") >= 0 ? text : "The write to AniList failed."
-        }
-        // A failed request may still have arrived, so ask what AniList holds now.
-        try {
-            const after = al.readEntry(entryId)
-            if (after && after.score === next) return { kind: "saved" }
-            if (after && after.score === expected) return { kind: "failed", message: problem + " Nothing was saved." }
-        } catch (e) { }
-        return { kind: "failed", message: problem + " Couldn't confirm what AniList holds now; reopen the page to check." }
+        run = { kind: kind, userId: userId, total: changes.length, saved: 0, skipped: [], queue: [], unsaved: 0, stop: false }
+        run.queue = check(changes, fresh)
+        plan = []
+        save()
+        return progress()
     }
 
-    // What a refused write does to the stored state.
-    function refused(id: number, outcome: any): void {
-        if (outcome.kind === "changed") noteOutside(state.items[id], outcome.score)
-        else if (outcome.kind === "gone") putAway(state, id)
-        else return
+    // One batch, or a wait. The caller keeps calling while the answer says running.
+    function step(): any {
+        if (!run) return { running: false, none: true }
+        if (!run.queue.length) return finish("done")
+        if (run.stop) return finish("stopped")
+        // A batch costs the account check, the fresh read and one per score.
+        const room = PER_MINUTE - used() - 2
+        const size = Math.min(BATCH, run.queue.length)
+        if (room < Math.min(size, 5)) {
+            const seconds = Math.max(1, Math.ceil((spent[0].at + WINDOW - deps.now()) / 1000))
+            return progress({ wait: 1000, message: "Waiting for AniList's limit, about " + seconds + " s" })
+        }
+        const batch = run.queue.slice(0, Math.min(size, room))
+        let fresh: any
+        try {
+            fresh = freshFor(run.userId, batch)
+        } catch (e) {
+            return finish("failed", "AniList didn't answer, so the sync stopped.")
+        }
+        run.queue = run.queue.slice(batch.length)
+        const ready = check(batch, fresh)
+        if (ready.length) {
+            use(1 + ready.length)
+            try {
+                const now = al.writeScores(ready.map((c) => ({ id: state.items[c.id].e, score: c.to })))
+                ready.forEach((c) => {
+                    if (now[state.items[c.id].e] === c.to) saved(c)
+                    else run.unsaved++
+                })
+                if (run.unsaved) {
+                    save()
+                    return finish("failed", "AniList did not keep every score, so the sync stopped.")
+                }
+            } catch (e: any) {
+                return failedBatch(ready, String((e && e.message) || e))
+            }
+        }
         save()
-        refresh()
+        if (!run.queue.length) return finish("done")
+        return progress({ wait: 200 })
+    }
+
+    // Part of a failed request may have arrived, so ask what AniList holds now.
+    function failedBatch(batch: any[], error: string): any {
+        let message = error.indexOf("Writes are blocked") >= 0 ? error : "A write to AniList failed, so the sync stopped."
+        try {
+            const fresh = freshFor(run.userId, batch)
+            batch.forEach((c) => {
+                if (fresh[c.id] && fresh[c.id].score === c.to) saved(c)
+                else run.unsaved++
+            })
+        } catch (e) {
+            run.unsaved += batch.length
+            message += " Couldn't confirm what was saved; reopen the page to check."
+        }
+        save()
+        return finish("failed", message)
     }
 
     return {
         view: page,
+        step: step,
+        running: (): any => (run ? progress() : null),
 
         open(): any {
-            undoable = null
+            if (run) return { view: page(), warning: "" }
+            plan = []
             titles = deps.load()
             state = read("state")
             let warning = ""
@@ -87,10 +234,12 @@ export function createController(deps: { al: any, load: () => any[], storage: an
                 // Seanime silently hands back a saved copy of the collection when AniList is
                 // unreachable, so ask AniList something fresh before trusting it.
                 try {
+                    use(1)
                     const userId = al.viewerId()
                     const ids = changedIds(state, titles)
                     const confirmed: any = {}
                     if (ids.length) {
+                        use(Math.ceil(ids.length / 50))
                         const fresh = al.readEntries(userId, ids)
                         ids.forEach((id) => { if (fresh[id]) confirmed[id] = fresh[id].score })
                     }
@@ -105,64 +254,70 @@ export function createController(deps: { al: any, load: () => any[], storage: an
 
         // Replaces the arrangement with one built from AniList scores. Writes nothing to AniList.
         importScores(): any {
+            if (run) return busy()
             titles = deps.load()
-            const previous = read("state")
-            if (previous) {
-                const history = read("snapshots") || []
-                history.unshift({ at: deps.now(), why: "Before import", state: previous })
-                deps.storage.set("snapshots", JSON.stringify(history.slice(0, 30)))
-            }
+            state = read("state")
+            if (state) keep("Before import", false)
             state = importState(titles)
             save()
-            undoable = null
+            boardChanged()
             const v = view(state, titles)
             return result(true, "Imported: " + v.ranked + " placed in tiers, " + v.unranked.length + " in Unranked. Nothing was written to AniList.")
         },
 
-        // shown = the AniList score the page was showing for this title. moved() runs after the new
-        // arrangement is stored and before AniList is contacted.
-        drop(id: number, tier: string | null, beforeId: number | null, shown: number, moved?: () => void): any {
+        // Rearranges the board only.
+        drop(id: number, tier: string | null, beforeId: number | null): any {
+            if (run) return busy()
             if (!state || !state.items[id]) return result(false, "That title is no longer here. Reopen the page.")
             const next = drop(state, id, tier, beforeId)
             if (!next) return result(true, "")
-            const before = state
             state = next
-            undoable = null
             save()
-            if (moved) moved()
-            const name = titleOf(id)
-            if (!tier) return result(true, name + " moved to Unranked. Nothing was written to AniList.")
-            const item = state.items[id]
-            const target = item.t
-            if (target === shown && item.s === shown) return result(true, name + " moved. Its score stays " + show(shown) + ".")
-            const outcome = write(id, item.e, shown, target)
-            if (outcome.kind !== "saved") {
-                refused(id, outcome)
-                return result(false, outcome.message)
-            }
-            item.s = target
-            save()
-            refresh()
-            undoable = { id: id, entryId: item.e, from: shown, to: target, before: before }
-            return result(true, name + ": " + show(shown) + " → " + show(target) + " saved to AniList.", true)
+            boardChanged()
+            return result(true, "")
         },
 
-        // Undo is a write too, with the same checks. It also puts the title back where it was.
-        undo(): any {
-            const u = undoable
-            if (!u) return result(false, "There is nothing to undo.")
-            undoable = null
-            const name = titleOf(u.id)
-            const outcome = write(u.id, u.entryId, u.to, u.from)
-            if (outcome.kind !== "saved") {
-                refused(u.id, outcome)
-                return result(false, "Undo: " + outcome.message)
+        // Every pending change, old -> new, grouped by tier. confirm() pushes exactly this.
+        review(): any {
+            plan = []
+            const groups: any[] = []
+            if (state) {
+                const v = view(state, titles)
+                v.rows.forEach((row: any) => {
+                    const changes = row.cards.filter((c: any) => c.next !== null)
+                        .map((c: any) => ({ id: c.id, from: c.score, to: c.next }))
+                    if (!changes.length) return
+                    plan = plan.concat(changes)
+                    groups.push({ tier: row.id, changes: changes.map((c: any) => ({ title: titleOf(c.id), from: c.from, to: c.to })) })
+                })
             }
-            state = clone(u.before)
-            state.items[u.id].s = u.from
+            return { groups: groups, total: plan.length }
+        },
+        confirm: (): any => start("push", plan),
+        stop(): void {
+            if (run) run.stop = true
+        },
+        // Puts the last push's previous scores back on AniList. The arrangement stays.
+        undoPush(): any {
+            return start("undo", lastPush().filter((c) => state && state.items[c.id])
+                .map((c) => ({ id: c.id, from: c.to, to: c.from })))
+        },
+
+        history(): any {
+            return (read("snapshots") || []).map(summary)
+        },
+        // Changes the board only; what then differs from AniList is pending.
+        restoreSnapshot(at: number): any {
+            if (run) return busy()
+            const snap = (read("snapshots") || []).filter((s: any) => s.at === at)[0]
+            if (!snap || !state) return result(false, "That snapshot is no longer there.")
+            const next = restore(state, readSnapshot(snap))
+            keep("Before restore", false)
+            state = next
             save()
-            refresh()
-            return result(true, name + ": back to " + show(u.from) + (tierOf(state.board, u.id) ? "" : " in Unranked") + ".")
+            boardChanged()
+            const pending = view(state, titles).pending
+            return result(true, "Restored. Nothing was written to AniList; " + pending + (pending === 1 ? " change is" : " changes are") + " waiting to sync.")
         },
     }
 }
