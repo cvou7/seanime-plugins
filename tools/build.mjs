@@ -49,7 +49,7 @@ if (process.argv.includes("--release")) {
     rel.manifestURI = base + "tier-list.json"
     rel.payloadURI = base + "tier-list.ts"
     rel.description = "Your anime tier list: arrange titles into tiers, scores follow. Writes only after you confirm the account."
-    rel.version = process.env.TIER_VERSION || "0.4.0"
+    rel.version = process.env.TIER_VERSION || "0.4.1"
     mkdirSync(join(root, "release"), { recursive: true })
     writeFileSync(join(root, "release", "tier-list.ts"), code)
     writeFileSync(join(root, "release", "tier-list.json"), JSON.stringify(rel, null, 4) + "\n")

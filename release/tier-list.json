@@ -1,7 +1,7 @@
 {
     "id": "tier-list",
     "name": "Tier list",
-    "version": "0.4.0",
+    "version": "0.4.1",
     "manifestURI": "https://raw.githubusercontent.com/cvou7/seanime-plugins/main/release/tier-list.json",
     "language": "typescript",
     "type": "plugin",
